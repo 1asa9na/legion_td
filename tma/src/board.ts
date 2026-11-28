@@ -1,5 +1,15 @@
-import { mech, type Tower } from "@legion/content";
-import { CELL_SIZE, LANE_SLOTS, LEFT_LANE, towerPosition, type Side } from "@legion/sim";
+import { king, mech, type Tower } from "@legion/content";
+import {
+  canHit,
+  CELL_SIZE,
+  LANE_SLOTS,
+  LEFT_LANE,
+  towerPosition,
+  type CreepState,
+  type MatchState,
+  type Side,
+  type TowerState,
+} from "@legion/sim";
 
 export interface Point {
   x: number;
@@ -8,6 +18,11 @@ export interface Point {
 
 export const TOKEN_PX = 44;
 export const VIEW_PAD = 16;
+/** Pixels per world unit while the camera follows the fight. */
+export const FIGHT_SCALE = 0.5;
+export const MIN_ZOOM = 0.5;
+export const MAX_ZOOM = 3;
+const MIN_BODY_PX = 6;
 
 export interface Cell {
   slot: number;
@@ -16,10 +31,21 @@ export interface Cell {
 
 export interface Frame {
   scale: number;
-  minX: number;
-  maxY: number;
-  pad: number;
-  insetTop: number;
+  centerX: number;
+  centerY: number;
+  originX: number;
+  originY: number;
+}
+
+export interface FighterMark {
+  id: number;
+  x: number;
+  y: number;
+  collision: number;
+  range: number;
+  acquire: number;
+  cooldownMs: number;
+  fighting: boolean;
 }
 
 export interface SendLock {
@@ -60,14 +86,157 @@ export function fitLane(
   const innerW = Math.max(width - pad * 2, 1);
   const innerH = Math.max(height - insetTop - insetBottom - pad * 2, 1);
   const scale = Math.min(innerW / worldW, innerH / worldH);
-  return { scale, minX, maxY, pad, insetTop };
+  return {
+    scale,
+    centerX: minX,
+    centerY: maxY,
+    originX: pad,
+    originY: insetTop + pad,
+  };
+}
+
+/** Follow one world point. zoom 1 is FIGHT_SCALE, about half a pixel per unit. */
+export function focusFrame(
+  width: number,
+  height: number,
+  center: Point,
+  zoom = 1,
+  insetTop = 0,
+  insetBottom = 0,
+): Frame {
+  const scale = FIGHT_SCALE * Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+  return {
+    scale,
+    centerX: center.x,
+    centerY: center.y,
+    originX: width / 2,
+    originY: insetTop + Math.max(height - insetTop - insetBottom, 0) / 2,
+  };
 }
 
 export function project(frame: Frame, point: Point): Point {
   return {
-    x: frame.pad + (point.x - frame.minX) * frame.scale,
-    y: frame.insetTop + frame.pad + (frame.maxY - point.y) * frame.scale,
+    x: frame.originX + (point.x - frame.centerX) * frame.scale,
+    y: frame.originY - (point.y - frame.centerY) * frame.scale,
   };
+}
+
+export function screenToWorld(frame: Frame, point: Point): Point {
+  return {
+    x: frame.centerX + (point.x - frame.originX) / frame.scale,
+    y: frame.centerY - (point.y - frame.originY) / frame.scale,
+  };
+}
+
+export function bodyRadius(collision: number, scale: number, minPx = MIN_BODY_PX): number {
+  return Math.max(collision * scale, minPx);
+}
+
+export function creepPoint(previous: Point | undefined, next: Point, t: number): Point {
+  if (!previous) return next;
+  const clamped = Math.min(1, Math.max(0, t));
+  return {
+    x: previous.x + (next.x - previous.x) * clamped,
+    y: previous.y + (next.y - previous.y) * clamped,
+  };
+}
+
+/** The creep furthest down the lane is the one the fight camera follows. */
+export function leadCreep(creeps: readonly CreepState[]): CreepState | undefined {
+  let best: CreepState | undefined;
+  for (const creep of creeps) {
+    if (creep.hp <= 0) continue;
+    if (!best || creep.distance > best.distance || (creep.distance === best.distance && creep.id < best.id)) {
+      best = creep;
+    }
+  }
+  return best;
+}
+
+export function watchPoint(state: MatchState | null): Point {
+  const lead = state ? leadCreep(state.creeps) : undefined;
+  if (lead) return { x: lead.x, y: lead.y };
+  return towerPosition(LEFT_LANE, 5, "north");
+}
+
+export function towerMark(tower: TowerState): FighterMark | undefined {
+  const definition = towerByFighter(tower.fighterId);
+  if (!definition) return undefined;
+  const at = towerPosition(LEFT_LANE, tower.slot, tower.side);
+  return {
+    id: tower.id,
+    x: at.x,
+    y: at.y,
+    collision: definition.stats.collision,
+    range: definition.stats.range,
+    acquire: definition.stats.acquire,
+    cooldownMs: tower.cooldownMs,
+    fighting: tower.fighting && tower.hp > 0,
+  };
+}
+
+export function kingMark(kingHp: number, cooldownMs: number): FighterMark {
+  const at = LEFT_LANE[LEFT_LANE.length - 1];
+  return {
+    id: 0,
+    x: at.x,
+    y: at.y,
+    collision: king.stats.collision,
+    range: king.stats.range,
+    acquire: king.stats.acquire,
+    cooldownMs,
+    fighting: kingHp > 0,
+  };
+}
+
+export function nearestCreep(
+  from: { x: number; y: number; acquire: number },
+  creeps: readonly CreepState[],
+): CreepState | undefined {
+  let best: CreepState | undefined;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const creep of creeps) {
+    if (creep.hp <= 0) continue;
+    if (!canHit(from.x, from.y, from.acquire, creep.x, creep.y, creep.collision)) continue;
+    const dx = from.x - creep.x;
+    const dy = from.y - creep.y;
+    const distance = dx * dx + dy * dy;
+    if (!best || distance < bestDistance || (distance === bestDistance && creep.id < best.id)) {
+      best = creep;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+export function creepHolding(creep: CreepState, fighters: readonly FighterMark[]): boolean {
+  let best: FighterMark | undefined;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const fighter of fighters) {
+    if (!fighter.fighting) continue;
+    if (!canHit(creep.x, creep.y, creep.acquire, fighter.x, fighter.y, fighter.collision)) continue;
+    const dx = creep.x - fighter.x;
+    const dy = creep.y - fighter.y;
+    const distance = dx * dx + dy * dy;
+    if (!best || distance < bestDistance || (distance === bestDistance && fighter.id < best.id)) {
+      best = fighter;
+      bestDistance = distance;
+    }
+  }
+  return best !== undefined && canHit(creep.x, creep.y, creep.range, best.x, best.y, best.collision);
+}
+
+export const CREEP_MOVING = 0xf4f1e6;
+export const CREEP_HOLDING = 0xf0d78c;
+export const CREEP_LEAKED = 0x8a5a4a;
+
+export function creepTint(creep: CreepState, holding: boolean): number {
+  if (creep.leaked) return CREEP_LEAKED;
+  return holding ? CREEP_HOLDING : CREEP_MOVING;
+}
+
+export function shotFired(previousMs: number | undefined, nextMs: number): boolean {
+  return previousMs !== undefined && nextMs > previousMs;
 }
 
 export function rootTowers(towers: readonly Tower[] = mech.towers): Tower[] {

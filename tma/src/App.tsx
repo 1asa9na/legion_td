@@ -12,7 +12,7 @@ import {
   type Cell,
   type SendLock,
 } from "./board";
-import { mountLane, type LanePicture } from "./lane";
+import { mountLane, type LaneLook, type LanePicture } from "./lane";
 import { joinMatch, type MatchConnection } from "./room";
 import { bootTelegram, type ShellStatus } from "./telegram";
 
@@ -37,6 +37,9 @@ export function App() {
   const [selected, setSelected] = useState<Cell | null>(null);
   const [lock, setLock] = useState<SendLock | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [camera, setCamera] = useState<LaneLook["mode"]>("fight");
+  const [showRanges, setShowRanges] = useState(false);
+  const lookRef = useRef<LaneLook>({ mode: "fight", showRanges: false });
 
   useEffect(() => {
     let cancel = false;
@@ -88,6 +91,7 @@ export function App() {
 
   snapshotRef.current = snapshot;
   selectedRef.current = selected;
+  lookRef.current = { mode: camera, showRanges };
   const showLane = room === "open" && snapshot !== null;
 
   useEffect(() => {
@@ -103,7 +107,7 @@ export function App() {
         }
         picture = mounted;
         laneRef.current = mounted;
-        if (snapshotRef.current) mounted.draw(snapshotRef.current, selectedRef.current);
+        if (snapshotRef.current) mounted.draw(snapshotRef.current, selectedRef.current, lookRef.current);
       })
       .catch((error: unknown) => {
         console.error("lane failed", error);
@@ -116,8 +120,8 @@ export function App() {
   }, [showLane]);
 
   useEffect(() => {
-    if (snapshot) laneRef.current?.draw(snapshot, selected);
-  }, [snapshot, selected]);
+    if (snapshot) laneRef.current?.draw(snapshot, selected, { mode: camera, showRanges });
+  }, [snapshot, selected, camera, showRanges]);
 
   useEffect(() => {
     let cancel = false;
@@ -194,6 +198,17 @@ export function App() {
           </p>
         )}
         {snapshot.holdMs > 0 ? <p>волна выходит</p> : null}
+        <div className="view-toggle">
+          <button type="button" aria-pressed={camera === "fight"} onClick={() => setCamera("fight")}>
+            Бой
+          </button>
+          <button type="button" aria-pressed={camera === "lane"} onClick={() => setCamera("lane")}>
+            Вся линия
+          </button>
+          <button type="button" aria-pressed={showRanges} onClick={() => setShowRanges((value) => !value)}>
+            Радиусы
+          </button>
+        </div>
       </header>
       <footer className="dock">
         <Dock snapshot={snapshot} selected={selected} built={built} refusal={refusal} send={send} again={() => void again()} />
