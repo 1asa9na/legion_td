@@ -20,6 +20,21 @@ export function averageDamage(min: number, max: number): number {
   return (min + max) / 2;
 }
 
+/** Warcraft attacks connect at weapon range plus the target's collision size. */
+export function canHit(
+  fromX: number,
+  fromY: number,
+  weaponRange: number,
+  toX: number,
+  toY: number,
+  targetCollision: number,
+): boolean {
+  const dx = fromX - toX;
+  const dy = fromY - toY;
+  const reach = weaponRange + targetCollision;
+  return dx * dx + dy * dy <= reach * reach;
+}
+
 /**
  * One tower shot.
  * Attack type against armor type comes from the catalog table.

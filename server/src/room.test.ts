@@ -75,7 +75,7 @@ test("the match room rejects a browser and plays one signed player", async (t) =
   assert.equal(opened.towers.length, 0);
 
   const reportPromise = once<RoomReport>(room, "report");
-  room.send("command", { type: "build", fighterId: peewee.fighterId, slot: 0, side: "north" });
+  room.send("command", { type: "build", fighterId: peewee.fighterId, col: 10, row: 30 });
   const report = await reportPromise;
   assert.equal(report.ok, true);
 
