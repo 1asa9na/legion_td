@@ -1,13 +1,15 @@
 import { Application, Graphics } from "pixi.js";
-import { LEFT_LANE, type MatchState } from "@legion/sim";
+import { CELL_SIZE, LEFT_LANE, type MatchState } from "@legion/sim";
 import {
   TOKEN_PX,
+  VIEW_PAD,
   cells,
   chainColor,
   fitLane,
   nearestCell,
   project,
   type Cell,
+  type Frame,
 } from "./board";
 
 const PATH = 0x2c3826;
@@ -38,9 +40,14 @@ export async function mountLane(host: HTMLElement, onPick: (cell: Cell) => void)
   let snapshot: MatchState | null = null;
   let selected: Cell | null = null;
 
+  const frameNow = (): Frame => {
+    const { top, bottom } = barInsets(host);
+    return fitLane(app.screen.width, app.screen.height, LEFT_LANE, CELL_SIZE, VIEW_PAD, top, bottom);
+  };
+
   const redraw = () => {
     layer.clear();
-    const frame = fitLane(app.screen.width, app.screen.height);
+    const frame = frameNow();
     const path = LEFT_LANE.map((point) => project(frame, point));
     if (path.length > 0) {
       layer.moveTo(path[0].x, path[0].y);
@@ -81,7 +88,7 @@ export async function mountLane(host: HTMLElement, onPick: (cell: Cell) => void)
     const rect = app.canvas.getBoundingClientRect();
     const x = ((event.clientX - rect.left) / rect.width) * app.screen.width;
     const y = ((event.clientY - rect.top) / rect.height) * app.screen.height;
-    onPick(nearestCell(x, y, fitLane(app.screen.width, app.screen.height)));
+    onPick(nearestCell(x, y, frameNow()));
   };
 
   redraw();
@@ -100,6 +107,16 @@ export async function mountLane(host: HTMLElement, onPick: (cell: Cell) => void)
       app.destroy(true);
     },
   };
+}
+
+function barInsets(host: HTMLElement): { top: number; bottom: number } {
+  const app = host.parentElement;
+  const summary = app?.querySelector(".summary");
+  const dock = app?.querySelector(".dock");
+  const hostRect = host.getBoundingClientRect();
+  const top = summary instanceof HTMLElement ? Math.max(0, summary.getBoundingClientRect().bottom - hostRect.top) : 0;
+  const bottom = dock instanceof HTMLElement ? Math.max(0, hostRect.bottom - dock.getBoundingClientRect().top) : 0;
+  return { top, bottom };
 }
 
 function bar(layer: Graphics, x: number, y: number, ratio: number, width = TOKEN_PX): void {

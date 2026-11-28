@@ -36,6 +36,13 @@ test("a known lane point lands in the fitted rectangle", () => {
   assert.ok(top.y < bottom.y);
   assert.ok(top.x >= 16 && top.x <= 374);
   assert.ok(bottom.y >= 16 && bottom.y <= 684);
+
+  const barred = fitLane(390, 700, LEFT_LANE, 64, 16, 120, 80);
+  const belowSummary = project(barred, LEFT_LANE[0]);
+  const aboveDock = project(barred, LEFT_LANE[LEFT_LANE.length - 1]);
+  assert.ok(belowSummary.y >= 120);
+  assert.ok(aboveDock.y <= 700 - 80);
+  assert.ok(belowSummary.y < aboveDock.y);
 });
 
 test("roots are the six Mech bases", () => {
