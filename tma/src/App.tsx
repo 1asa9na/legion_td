@@ -88,10 +88,11 @@ export function App() {
 
   snapshotRef.current = snapshot;
   selectedRef.current = selected;
+  const showLane = room === "open" && snapshot !== null;
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || room !== "open") return;
+    if (!host || !showLane) return;
     let cancel = false;
     let picture: LanePicture | null = null;
     mountLane(host, setSelected)
@@ -112,7 +113,7 @@ export function App() {
       picture?.destroy();
       laneRef.current = null;
     };
-  }, [room]);
+  }, [showLane]);
 
   useEffect(() => {
     if (snapshot) laneRef.current?.draw(snapshot, selected);

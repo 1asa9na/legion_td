@@ -19,6 +19,7 @@ export interface Frame {
   minX: number;
   maxY: number;
   pad: number;
+  insetTop: number;
 }
 
 export interface SendLock {
@@ -26,13 +27,19 @@ export interface SendLock {
   tick: number;
 }
 
-/** Fit the lane, plus one cell of margin, into the canvas. World y grows upward. */
+/**
+ * Fit the lane, plus one cell of margin, into the canvas.
+ * insetTop and insetBottom keep the spawn and the king clear of the HTML bars.
+ * World y grows upward.
+ */
 export function fitLane(
   width: number,
   height: number,
   path: readonly Point[] = LEFT_LANE,
   cellSize = CELL_SIZE,
   pad = VIEW_PAD,
+  insetTop = 0,
+  insetBottom = 0,
 ): Frame {
   let minX = Infinity;
   let minY = Infinity;
@@ -50,14 +57,16 @@ export function fitLane(
   maxY += cellSize;
   const worldW = Math.max(maxX - minX, 1);
   const worldH = Math.max(maxY - minY, 1);
-  const scale = Math.min((width - pad * 2) / worldW, (height - pad * 2) / worldH);
-  return { scale, minX, maxY, pad };
+  const innerW = Math.max(width - pad * 2, 1);
+  const innerH = Math.max(height - insetTop - insetBottom - pad * 2, 1);
+  const scale = Math.min(innerW / worldW, innerH / worldH);
+  return { scale, minX, maxY, pad, insetTop };
 }
 
 export function project(frame: Frame, point: Point): Point {
   return {
     x: frame.pad + (point.x - frame.minX) * frame.scale,
-    y: frame.pad + (frame.maxY - point.y) * frame.scale,
+    y: frame.insetTop + frame.pad + (frame.maxY - point.y) * frame.scale,
   };
 }
 
