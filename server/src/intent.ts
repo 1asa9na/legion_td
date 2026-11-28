@@ -24,11 +24,10 @@ export function readIntent(message: unknown): Intent {
   const body = message as Record<string, unknown>;
   switch (body.type) {
     case "build":
-      if (typeof body.fighterId !== "string" || !integer(body.slot)) return invalid;
-      if (body.side !== "north" && body.side !== "south") return invalid;
+      if (typeof body.fighterId !== "string" || !integer(body.col) || !integer(body.row)) return invalid;
       return {
         kind: "queue",
-        command: { type: "build", fighterId: body.fighterId, slot: body.slot, side: body.side },
+        command: { type: "build", fighterId: body.fighterId, col: body.col, row: body.row },
       };
     case "upgrade":
       if (!integer(body.id) || typeof body.fighterId !== "string") return invalid;
@@ -36,6 +35,8 @@ export function readIntent(message: unknown): Intent {
     case "sell":
       if (!integer(body.id)) return invalid;
       return { kind: "queue", command: { type: "sell", id: body.id } };
+    case "start":
+      return { kind: "queue", command: { type: "start" } };
     case "race":
       if (typeof body.race !== "string") return invalid;
       if (body.race === "mech") return { kind: "now", report: { ok: true } };

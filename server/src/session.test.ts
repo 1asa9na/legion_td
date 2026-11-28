@@ -9,7 +9,7 @@ const peewee = mech.towers.find((tower) => tower.name === "Peewee");
 test("build and sell wait for the tick, and a copy of the snapshot stays still", () => {
   assert.ok(peewee);
   const session = new MatchSession({ openingPrepareMs: 60_000, startingGold: 100 });
-  const build = readIntent({ type: "build", fighterId: peewee.fighterId, slot: 0, side: "north" });
+  const build = readIntent({ type: "build", fighterId: peewee.fighterId, col: 10, row: 30 });
   assert.equal(build.kind, "queue");
   if (build.kind !== "queue") return;
   session.push(build.command);
@@ -47,7 +47,7 @@ test("race, send, and a broken command answer immediately", () => {
     kind: "now",
     report: { ok: false, reason: "unsupported" },
   });
-  assert.equal(readIntent({ type: "build", fighterId: "h001", slot: 1.5, side: "north" }).kind, "now");
+  assert.equal(readIntent({ type: "build", fighterId: "h001", col: 1.5, row: 2 }).kind, "now");
   assert.equal(readIntent({ type: "send" }).kind, "now");
   assert.equal(readIntent(null).kind, "now");
 });

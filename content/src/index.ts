@@ -1,15 +1,22 @@
 export type {
+  ArenaData,
   ArmorType,
   AttackType,
   BonusWave,
   CombatStats,
   Creep,
+  FieldData,
   King,
+  Point,
+  Rect,
   Tower,
   Wave,
 } from "./types.js";
 export { ARMOR_COLUMN, damageBonus, damageMultiplier } from "./armor.js";
 import { data } from "./data.js";
+import { field } from "./field.js";
+
+export { field };
 
 export const mech = {
   id: "mech" as const,
