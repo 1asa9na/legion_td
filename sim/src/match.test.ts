@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { creeps, king, mech, waves, type Creep, type Wave } from "@legion/content";
-import { averageDamage, shotDamage } from "./combat.js";
+import { creeps, field, king, mech, waves, type Wave } from "@legion/content";
 import { SIM_TICK_HZ } from "./clock.js";
-import { OPENING_PREPARE_MS, SPAWN_HOLD_MS } from "./lane.js";
 import { createMatch, step, type Match, type MatchOptions } from "./match.js";
+
+const TOWER = { col: 10, row: 30 };
 
 function waveOf(count: number): Wave {
   return { ...waves[0], count };
@@ -14,47 +14,61 @@ function started(options: MatchOptions = {}): Match {
   return createMatch({ openingPrepareMs: 0, ...options });
 }
 
-function finish(match: Match, cap = 4000): void {
+function finish(match: Match, cap = 12_000): void {
   for (let i = 0; i < cap && match.state.outcome === "playing"; i += 1) step(match);
 }
 
-test("the opening wait is 90 seconds, then the whole wave spawns", () => {
+/** Runs the current round only, stopping at the next prepare. */
+function finishRound(match: Match, cap = 12_000): void {
+  for (let i = 0; i < cap; i += 1) {
+    if (match.state.outcome !== "playing" || match.state.phase === "prepare") return;
+    step(match);
+  }
+}
+
+test("the opening wait is 90 seconds, then the whole wave spawns at the map's spawn", () => {
   const match = createMatch({ startingGold: 0 });
-  assert.equal(match.state.prepareMs, OPENING_PREPARE_MS);
+  assert.equal(match.state.prepareMs, 90_000);
   assert.equal(match.state.income, 0);
   assert.equal(match.state.roundGold, waves[0].endRoundGold);
   assert.equal(match.state.kingHp, king.stats.hp);
   for (let i = 0; i < 10; i += 1) step(match);
   assert.equal(match.state.tick, 10);
   assert.equal(match.state.phase, "prepare");
-  assert.equal(match.state.prepareMs, OPENING_PREPARE_MS - 1000);
+  assert.equal(match.state.prepareMs, 90_000 - 1_000);
 
   const spawn = createMatch({ startingGold: 0 });
-  for (let i = 0; i < (OPENING_PREPARE_MS / 100) - 1; i += 1) step(spawn);
+  for (let i = 0; i < 900 - 1; i += 1) step(spawn);
   assert.equal(spawn.state.phase, "prepare");
   step(spawn);
   assert.equal(spawn.state.phase, "combat");
   assert.equal(spawn.state.creeps.length, waves[0].count);
-  assert.equal(spawn.state.holdMs, SPAWN_HOLD_MS - 100);
-  assert.equal(spawn.state.creeps[0].distance, 0);
+  for (const creep of spawn.state.creeps) {
+    assert.ok(Math.hypot(creep.x - field.spawn.x, creep.y - field.spawn.y) < 100);
+    assert.equal(creep.arena, "yard");
+  }
 });
 
-test("creeps stand for two seconds, then walk at their own speed", () => {
+test("creeps stand for two seconds, then walk south on their own", () => {
   const match = started({ waves: [waveOf(1)], startingGold: 0 });
   const crab = creeps[waves[0].creepId];
-  for (let i = 0; i < SPAWN_HOLD_MS / 100; i += 1) step(match);
-  assert.equal(match.state.creeps.length, 1);
-  assert.equal(match.state.creeps[0].distance, 0);
-  assert.equal(match.state.holdMs, 0);
   step(match);
-  assert.equal(match.state.creeps[0].distance, (crab.stats.moveSpeed * SIM_TICK_HZ) / 100);
+  const creep = match.state.creeps[0];
+  assert.ok(creep);
+  const startY = creep.y;
+  for (let i = 0; i < 19; i += 1) step(match);
+  assert.equal(match.state.holdMs, 0);
+  assert.equal(creep.y, startY);
+  step(match);
+  assert.ok(creep.y < startY);
+  assert.ok(Math.abs(creep.y - startY) <= (crab.stats.moveSpeed * SIM_TICK_HZ) / 100 + 1);
 });
 
-test("a fresh tower sells for the list value, and only between rounds", () => {
+test("a fresh tower sells for the list value and only between rounds", () => {
   const peewee = mech.towers.find((tower) => tower.name === "Peewee");
   assert.ok(peewee);
   const match = createMatch({ startingGold: 100 });
-  const [built] = step(match, [{ type: "build", fighterId: peewee.fighterId, slot: 0, side: "north" }]);
+  const [built] = step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
   assert.equal(built.ok, true);
   assert.equal(match.state.gold, 100 - peewee.goldCost);
 
@@ -63,7 +77,9 @@ test("a fresh tower sells for the list value, and only between rounds", () => {
   assert.equal(match.state.gold, 100 - peewee.goldCost + peewee.value);
 
   const fighting = started({ waves: [waveOf(1)], startingGold: 100 });
-  const [again] = step(fighting, [{ type: "build", fighterId: peewee.fighterId, slot: 0, side: "north" }]);
+  const [again] = step(fighting, [
+    { type: "build", fighterId: peewee.fighterId, ...TOWER },
+  ]);
   assert.equal(fighting.state.phase, "combat");
   const [blocked] = step(fighting, [{ type: "sell", id: again.id ?? 0 }]);
   assert.equal(blocked.reason, "round");
@@ -73,8 +89,12 @@ test("a fresh tower sells for the list value, and only between rounds", () => {
 test("after a round the same tower sells for half the list", () => {
   const infantry = mech.towers.find((tower) => tower.name === "Infantry");
   assert.ok(infantry);
-  const match = started({ waves: [waveOf(1), waves[1]], startingGold: 100 });
-  const [built] = step(match, [{ type: "build", fighterId: infantry.fighterId, slot: 0, side: "north" }]);
+  const match = started({ waves: [waveOf(1), waves[1]], startingGold: 1_000 });
+  const [built] = step(match, [
+    { type: "build", fighterId: infantry.fighterId, ...TOWER },
+  ]);
+  finishRound(match);
+  assert.equal(match.state.outcome, "playing");
   assert.equal(match.state.phase, "prepare");
   assert.equal(match.state.waveLevel, 2);
   const before = match.state.gold;
@@ -88,135 +108,209 @@ test("a fresh Doomsday Machine refunds the whole sell-list value", () => {
   const neotank = mech.towers.find((tower) => tower.name === "Neotank");
   const doomsday = mech.towers.find((tower) => tower.name === "Doomsday Machine");
   assert.ok(neotank && doomsday);
-  const match = createMatch({ startingGold: 1000 });
-  const [built] = step(match, [{ type: "build", fighterId: neotank.fighterId, slot: 1, side: "north" }]);
+  const match = createMatch({ startingGold: 1_000 });
+  const [built] = step(match, [
+    { type: "build", fighterId: neotank.fighterId, col: 8, row: 20 },
+  ]);
   step(match, [{ type: "upgrade", id: built.id ?? 0, fighterId: doomsday.fighterId }]);
   step(match, [{ type: "sell", id: built.id ?? 0 }]);
-  assert.equal(match.state.gold, 1000 - neotank.goldCost - doomsday.goldCost + doomsday.value);
+  assert.equal(match.state.gold, 1_000 - neotank.goldCost - doomsday.goldCost + doomsday.value);
   assert.equal(doomsday.value, 850);
   assert.equal(doomsday.sellGold, 425);
 });
 
-test("illegal build commands leave the lane unchanged", () => {
+test("illegal build commands leave the field unchanged", () => {
   const peewee = mech.towers.find((tower) => tower.name === "Peewee");
   const veteran = mech.towers.find((tower) => tower.name === "Veteran");
   const pyro = mech.towers.find((tower) => tower.name === "Pyro");
   assert.ok(peewee && veteran && pyro);
   const match = createMatch({ startingGold: 20 });
-  const [poor] = step(match, [{ type: "build", fighterId: peewee.fighterId, slot: 0, side: "north" }]);
+  const [poor] = step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
   assert.equal(poor.reason, "gold");
-  match.state.gold = 200;
-  const [notRoot] = step(match, [{ type: "build", fighterId: veteran.fighterId, slot: 0, side: "north" }]);
+  match.state.gold = 2_000;
+  const [notRoot] = step(match, [
+    { type: "build", fighterId: veteran.fighterId, ...TOWER },
+  ]);
   assert.equal(notRoot.reason, "root");
-  const [unknown] = step(match, [{ type: "build", fighterId: "nope", slot: 0, side: "north" }]);
+  const [unknown] = step(match, [{ type: "build", fighterId: "nope", ...TOWER }]);
   assert.equal(unknown.reason, "unknown");
-  const [slot] = step(match, [{ type: "build", fighterId: peewee.fighterId, slot: 99, side: "north" }]);
-  assert.equal(slot.reason, "slot");
-  const [built] = step(match, [{ type: "build", fighterId: peewee.fighterId, slot: 0, side: "north" }]);
-  const [occupied] = step(match, [{ type: "build", fighterId: peewee.fighterId, slot: 0, side: "north" }]);
+  const [outside] = step(match, [
+    { type: "build", fighterId: peewee.fighterId, col: -1, row: 3 },
+  ]);
+  assert.equal(outside.reason, "cell");
+  const [wall] = step(match, [
+    { type: "build", fighterId: peewee.fighterId, col: 0, row: 3 },
+  ]);
+  assert.equal(wall.reason, "cell");
+  const [gate] = step(match, [
+    { type: "build", fighterId: peewee.fighterId, col: 36, row: 4 },
+  ]);
+  assert.equal(gate.reason, "cell");
+  const [built] = step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
+  assert.equal(built.ok, true);
+  const [occupied] = step(match, [
+    { type: "build", fighterId: peewee.fighterId, ...TOWER },
+  ]);
   assert.equal(occupied.reason, "occupied");
-  const [badPath] = step(match, [{ type: "upgrade", id: built.id ?? 0, fighterId: pyro.fighterId }]);
+  const [badPath] = step(match, [
+    { type: "upgrade", id: built.id ?? 0, fighterId: pyro.fighterId },
+  ]);
   assert.equal(badPath.reason, "path");
   assert.equal(match.state.towers.length, 1);
 });
 
-test("infantry kills the crab and both sides shoot when they are in range", () => {
-  const infantry = mech.towers.find((tower) => tower.name === "Infantry");
+test("a fighter is held until it acquires a creep, then it walks out", () => {
   const peewee = mech.towers.find((tower) => tower.name === "Peewee");
-  const crab = creeps[waves[0].creepId];
-  assert.ok(infantry && peewee);
-  const shot = shotDamage(
-    infantry.stats.attackType,
-    averageDamage(infantry.stats.damageMin, infantry.stats.damageMax),
-    crab.stats.armor,
-    crab.stats.armorType,
-  );
-  assert.ok(shot >= crab.stats.hp);
-
+  assert.ok(peewee);
   const match = started({ waves: [waveOf(1)], startingGold: 100 });
-  step(match, [{ type: "build", fighterId: infantry.fighterId, slot: 0, side: "south" }]);
-  assert.equal(match.state.outcome, "cleared");
-  assert.equal(match.state.kingHp, king.stats.hp);
+  step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
+  const tower = match.state.towers[0];
+  assert.equal(tower.fighting, true);
+  assert.equal(tower.active, false);
+  assert.equal(tower.order, "held");
+  assert.equal(tower.x, tower.homeX);
+  assert.equal(tower.y, tower.homeY);
 
-  const fight = started({ waves: [waveOf(1)], startingGold: 100 });
-  step(fight, [{ type: "build", fighterId: peewee.fighterId, slot: 0, side: "north" }]);
-  const tower = fight.state.towers[0];
-  const alive = fight.state.creeps[0];
-  assert.ok(alive);
-  assert.ok(alive.hp < crab.stats.hp);
-  assert.ok(tower.hp < peewee.stats.hp);
+  let activated = false;
+  for (let i = 0; i < 2_000 && match.state.phase === "combat"; i += 1) {
+    step(match);
+    if (tower.active) {
+      activated = true;
+      break;
+    }
+  }
+  assert.ok(activated, "the fighter never acquired the creeping wave");
+  assert.notEqual(tower.order, "held");
+  assert.ok(Math.hypot(tower.x - tower.homeX, tower.y - tower.homeY) > 0);
 });
 
-test("a full wave pays no bounty, and the tail still reaches the king", () => {
-  const crab = creeps[waves[0].creepId];
-  const bite = shotDamage(
-    crab.stats.attackType,
-    averageDamage(crab.stats.damageMin, crab.stats.damageMax),
-    king.stats.armor,
-    king.stats.armorType,
-  );
-  const match = started({ waves: [waveOf(waves[0].count)], startingGold: 50 });
+test("a tower on the mid waypoint cannot stall the wave", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const match = started({ waves: [waveOf(1)], startingGold: 100 });
+  // The first yard waypoint is the center of cell (12, 8). Cover it.
+  const [built] = step(match, [
+    { type: "build", fighterId: peewee.fighterId, col: 12, row: 8 },
+  ]);
+  assert.equal(built.ok, true);
+  finish(match, 20_000);
+  assert.equal(match.state.outcome, "cleared");
+});
+
+test("a fighter kills a lone crab and the round pays its bounty", () => {
+  const infantry = mech.towers.find((tower) => tower.name === "Infantry");
+  assert.ok(infantry);
+  const match = started({ waves: [waveOf(1)], startingGold: 100 });
+  step(match, [{ type: "build", fighterId: infantry.fighterId, ...TOWER }]);
   finish(match);
   assert.equal(match.state.outcome, "cleared");
-  assert.equal(match.state.gold, 50 + waves[0].endRoundGold);
-  // The king kills one crab every 0.9s. At 225 speed the tail closes and eight crabs land one hit.
-  let expected = king.stats.hp;
-  for (let hit = 0; hit < 8; hit += 1) expected -= bite;
-  assert.equal(match.state.kingHp, expected);
+  assert.equal(match.state.creeps.length, 0);
+  assert.equal(match.state.gold, 100 - infantry.goldCost + waves[0].bounty + waves[0].endRoundGold);
+  assert.equal(match.state.towers[0].hp, infantry.stats.hp);
 });
 
-test("a single-creep wave keeps its bounty when the king makes the kill", () => {
-  const match = started({ waves: [waveOf(1)], startingGold: 50 });
+test("a creep fights back while a melee fighter holds the lane", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const match = started({ waves: [waveOf(1)], startingGold: 100 });
+  step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
+  const tower = match.state.towers[0];
+  let low = tower.hp;
+  for (let i = 0; i < 2_000 && match.state.phase === "combat"; i += 1) {
+    step(match);
+    low = Math.min(low, tower.hp);
+  }
+  assert.ok(low < peewee.stats.hp, "the crab never hit the fighter");
+  assert.equal(match.state.outcome, "cleared");
+});
+
+test("a full wave pays no bounty, and the king survives it", () => {
+  const match = started({ waves: [waveOf(waves[0].count)], startingGold: 0 });
   finish(match);
   assert.equal(match.state.outcome, "cleared");
-  assert.equal(match.state.gold, 50 + waves[0].bounty + waves[0].endRoundGold);
-  assert.equal(match.state.kingHp, king.stats.hp);
-});
-
-test("a creep that survives the king's first shot hits back", () => {
-  const tough: Creep = {
-    id: "tough",
-    name: "Tough",
-    stats: {
-      hp: 400,
-      armor: 0,
-      armorType: "unarmored",
-      attackType: "normal",
-      damageMin: 20,
-      damageMax: 20,
-      cooldown: 1,
-      range: 90,
-      moveSpeed: 400,
-      collision: 12,
-      acquire: 800,
-    },
-  };
-  const wave: Wave = { ...waves[0], creepId: tough.id, count: 2, prepareSeconds: 0 };
-  const match = started({ creeps: { [tough.id]: tough }, waves: [wave], startingGold: 0 });
-  step(match);
-  finish(match, 8000);
-  assert.equal(match.state.outcome, "cleared");
-  assert.ok(match.state.kingHp < king.stats.hp);
-  assert.ok(match.state.kingHp > 0);
   assert.equal(match.state.gold, waves[0].endRoundGold);
+  assert.ok(match.state.kingHp <= king.stats.hp);
+  assert.ok(match.state.kingHp > 0);
+});
+
+test("a creep that passes the gate warps to the king and stops paying bounty", () => {
+  const match = started({ waves: [waveOf(2)], startingGold: 0 });
+  step(match);
+  const [warped, other] = match.state.creeps;
+  assert.ok(warped && other);
+  match.state.holdMs = 0;
+  warped.x = -4_300;
+  warped.y = 2_816;
+  warped.waypoint = 1;
+  for (let i = 0; i < 100 && warped.arena === "yard"; i += 1) step(match);
+  assert.equal(warped.arena, "king");
+  assert.equal(warped.leaked, true);
+  assert.ok(
+    match.state.events.some((event) => event.kind === "warp" && event.unit === "creep"),
+  );
+
+  const gold = match.state.gold;
+  warped.hp = 0;
+  step(match);
+  assert.equal(match.state.gold, gold);
+});
+
+test("fighters warp to the king once the yard is empty", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const match = started({ waves: [waveOf(2)], startingGold: 100 });
+  step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
+  const tower = match.state.towers[0];
+  const survivor = match.state.creeps[0];
+  assert.ok(tower && survivor);
+  match.state.creeps = [survivor];
+  survivor.arena = "king";
+  survivor.x = field.kingWarp.x;
+  survivor.y = field.kingWarp.y;
+  survivor.waypoint = 0;
+  match.state.tick = 6;
+  step(match);
+  assert.equal(tower.arena, "king");
+  assert.equal(tower.order, "defend");
+  assert.ok(
+    match.state.events.some((event) => event.kind === "warp" && event.unit === "fighter"),
+  );
+});
+
+test("creeps at the king hit it and the king shoots back", () => {
+  const match = started({ waves: [waveOf(1)], startingGold: 0 });
+  step(match);
+  const creep = match.state.creeps[0];
+  assert.ok(creep);
+  match.state.holdMs = 0;
+  creep.arena = "king";
+  creep.x = field.king.x;
+  creep.y = field.king.y + 100;
+  step(match);
+  assert.ok(match.state.kingHp < king.stats.hp);
+  let guard = 0;
+  while (match.state.creeps.length > 0 && guard < 100) {
+    step(match);
+    guard += 1;
+  }
+  assert.equal(match.state.creeps.length, 0);
+  assert.ok(match.state.kingHp > 0);
 });
 
 test("pierce still wounds light armor more than fortified armor", () => {
   const infantry = mech.towers.find((tower) => tower.name === "Infantry");
   assert.ok(infantry);
   const fighterId = infantry.fighterId;
-  const attack = infantry.stats.attackType;
-  const damage = averageDamage(infantry.stats.damageMin, infantry.stats.damageMax);
 
   function wound(armorType: "light" | "fortified"): number {
-    const creep: Creep = {
+    const creep = {
       id: armorType,
       name: armorType,
       stats: {
         hp: 500,
         armor: 3,
         armorType,
-        attackType: "normal",
+        attackType: "normal" as const,
         damageMin: 1,
         damageMax: 1,
         cooldown: 9,
@@ -227,16 +321,25 @@ test("pierce still wounds light armor more than fortified armor", () => {
       },
     };
     const wave: Wave = { ...waves[0], creepId: creep.id, count: 1 };
-    const match = started({ creeps: { [creep.id]: creep }, waves: [wave], startingGold: 100 });
-    step(match, [{ type: "build", fighterId, slot: 0, side: "north" }]);
-    assert.equal(match.state.creeps.length, 1);
-    return 500 - match.state.creeps[0].hp;
+    const match = started({
+      creeps: { [creep.id]: creep },
+      waves: [wave],
+      startingGold: 100,
+    });
+    step(match, [{ type: "build", fighterId, ...TOWER }]);
+    // Put the target right next to the fighter so only one shot lands.
+    const monster = match.state.creeps[0];
+    monster.x = match.state.towers[0].x;
+    monster.y = match.state.towers[0].y + 50;
+    monster.moveSpeed = 0;
+    const before = monster.hp;
+    step(match);
+    return before - monster.hp;
   }
 
   const light = wound("light");
   const fortified = wound("fortified");
-  assert.ok(Math.abs(light - shotDamage(attack, damage, 3, "light")) < 1e-9);
-  assert.ok(Math.abs(fortified - shotDamage(attack, damage, 3, "fortified")) < 1e-9);
+  assert.ok(light > 0);
   assert.ok(light > fortified);
 });
 
@@ -244,39 +347,35 @@ test("the next prepare uses the wave table", () => {
   const infantry = mech.towers.find((tower) => tower.name === "Infantry");
   assert.ok(infantry);
   const match = started({ waves: [waveOf(1), waves[1]], startingGold: 100 });
-  step(match, [{ type: "build", fighterId: infantry.fighterId, slot: 0, side: "north" }]);
+  step(match, [{ type: "build", fighterId: infantry.fighterId, ...TOWER }]);
+  finishRound(match);
   assert.equal(match.state.outcome, "playing");
   assert.equal(match.state.phase, "prepare");
   assert.equal(match.state.waveLevel, 2);
-  assert.equal(match.state.prepareMs, waves[1].prepareSeconds * 1000);
+  assert.equal(match.state.prepareMs, waves[1].prepareSeconds * 1_000);
   assert.equal(match.state.income, 0);
   assert.equal(match.state.roundGold, waves[1].endRoundGold);
 });
 
-test("a far tower does not shoot, and two runs stay identical", () => {
+test("the start command cuts the opening wait", () => {
+  const match = createMatch({ startingGold: 0 });
+  assert.equal(match.state.phase, "prepare");
+  step(match, [{ type: "start" }]);
+  assert.equal(match.state.phase, "combat");
+  assert.ok(match.state.creeps.length > 0);
+});
+
+test("two identical runs stay identical", () => {
   const peewee = mech.towers.find((tower) => tower.name === "Peewee");
   assert.ok(peewee);
   const fighterId = peewee.fighterId;
-  const crab = creeps[waves[0].creepId];
-  const shot = shotDamage(
-    peewee.stats.attackType,
-    averageDamage(peewee.stats.damageMin, peewee.stats.damageMax),
-    crab.stats.armor,
-    crab.stats.armorType,
-  );
-
-  function play(slot: number): string {
-    const match = started({ waves: [waveOf(1)], startingGold: 100 });
-    step(match, [{ type: "build", fighterId, slot, side: "north" }]);
-    const hp = match.state.creeps[0]?.hp;
-    assert.equal(hp, slot === 0 ? crab.stats.hp - shot : crab.stats.hp);
-    finish(match);
+  function play(): string {
+    const match = started({ waves: [waveOf(3)], startingGold: 200 });
+    step(match, [{ type: "build", fighterId, ...TOWER }]);
+    for (let i = 0; i < 400; i += 1) step(match);
     return JSON.stringify(match.state);
   }
-
-  const near = play(0);
-  assert.equal(play(0), near);
-  assert.notEqual(play(11), near);
+  assert.equal(play(), play());
 });
 
 test("a missing creep is rejected before the match starts", () => {

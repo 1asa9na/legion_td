@@ -16,6 +16,8 @@ export const data: CatalogData = {
       "upgradesTo": [
         "h00T"
       ],
+      "moveSpeed": 270,
+      "collision": 20,
       "stats": {
         "hp": 145,
         "armor": 3,
@@ -39,6 +41,8 @@ export const data: CatalogData = {
       "sellGold": 75,
       "food": 1,
       "upgradesTo": [],
+      "moveSpeed": 270,
+      "collision": 20,
       "stats": {
         "hp": 725,
         "armor": 3,
@@ -65,6 +69,8 @@ export const data: CatalogData = {
         "h00X",
         "h00Y"
       ],
+      "moveSpeed": 270,
+      "collision": 16,
       "stats": {
         "hp": 160,
         "armor": 3,
@@ -88,6 +94,8 @@ export const data: CatalogData = {
       "sellGold": 115,
       "food": 2,
       "upgradesTo": [],
+      "moveSpeed": 270,
+      "collision": 16,
       "stats": {
         "hp": 1005,
         "armor": 3,
@@ -111,6 +119,8 @@ export const data: CatalogData = {
       "sellGold": 107,
       "food": 2,
       "upgradesTo": [],
+      "moveSpeed": 270,
+      "collision": 16,
       "stats": {
         "hp": 450,
         "armor": 3,
@@ -136,6 +146,8 @@ export const data: CatalogData = {
       "upgradesTo": [
         "h00Z"
       ],
+      "moveSpeed": 270,
+      "collision": 32,
       "stats": {
         "hp": 585,
         "armor": 3,
@@ -159,6 +171,8 @@ export const data: CatalogData = {
       "sellGold": 150,
       "food": 2,
       "upgradesTo": [],
+      "moveSpeed": 270,
+      "collision": 32,
       "stats": {
         "hp": 1235,
         "armor": 3,
@@ -184,6 +198,8 @@ export const data: CatalogData = {
       "upgradesTo": [
         "h00U"
       ],
+      "moveSpeed": 270,
+      "collision": 48,
       "stats": {
         "hp": 530,
         "armor": 3,
@@ -207,6 +223,8 @@ export const data: CatalogData = {
       "sellGold": 202,
       "food": 3,
       "upgradesTo": [],
+      "moveSpeed": 270,
+      "collision": 64,
       "stats": {
         "hp": 1305,
         "armor": 3,
@@ -232,6 +250,8 @@ export const data: CatalogData = {
       "upgradesTo": [
         "h00W"
       ],
+      "moveSpeed": 270,
+      "collision": 64,
       "stats": {
         "hp": 1035,
         "armor": 3,
@@ -255,6 +275,8 @@ export const data: CatalogData = {
       "sellGold": 250,
       "food": 3,
       "upgradesTo": [],
+      "moveSpeed": 270,
+      "collision": 64,
       "stats": {
         "hp": 1970,
         "armor": 3,
@@ -280,6 +302,8 @@ export const data: CatalogData = {
       "upgradesTo": [
         "h00V"
       ],
+      "moveSpeed": 270,
+      "collision": 64,
       "stats": {
         "hp": 1420,
         "armor": 3,
@@ -303,6 +327,8 @@ export const data: CatalogData = {
       "sellGold": 425,
       "food": 5,
       "upgradesTo": [],
+      "moveSpeed": 270,
+      "collision": 64,
       "stats": {
         "hp": 3015,
         "armor": 3,

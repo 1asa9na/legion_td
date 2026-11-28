@@ -4,12 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "npm run build -w @legion/content && npm run build -w @legion/sim",
     "dev": "vite",
+    "prebuild": "npm run build -w @legion/content && npm run build -w @legion/sim",
     "build": "tsc --noEmit && vite build",
+    "pretypecheck": "npm run build -w @legion/content && npm run build -w @legion/sim",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@legion/content": "0.0.0",
+    "@legion/sim": "0.0.0",
     "@telegram-apps/sdk": "^3.11.8",
     "pixi.js": "^8.14.0",
     "react": "^19.2.0",

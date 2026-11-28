@@ -363,6 +363,11 @@ def main() -> None:
     towers = []
     for (building_id, fighter_id), value in zip(pairs, sell):
         base, mods = units[fighter_id]
+        # TowerUnitArr (building_id) is the mobile unit the map creates from a building
+        # at round start. TowerTypeArr (fighter_id) is the building itself, so its own
+        # move speed is zero. The fighter inherits speed and collision from the first.
+        mobile_base, mobile_mods = units[building_id]
+        mobile = combat(mobile_base, mobile_mods)
         upgrades = [
             part
             for part in str(mods.get("uupt", "")).split(",")
@@ -379,6 +384,8 @@ def main() -> None:
                 "sellGold": int(value * 0.5),
                 "food": int(mods.get("ufoo", 0)),
                 "upgradesTo": upgrades,
+                "moveSpeed": mobile["moveSpeed"],
+                "collision": mobile["collision"],
                 "stats": combat(base, mods),
             }
         )

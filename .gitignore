@@ -3,6 +3,8 @@ dist/
 *.tsbuildinfo
 .env
 *.log
+__pycache__/
+*.pyc
 
 # Warcraft 3 map extract, kept locally as reference
 (attributes)
