@@ -1,18 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mech } from "@legion/content";
-import { LEFT_LANE, towerPosition } from "@legion/sim";
+import { LEFT_LANE, towerPosition, type CreepState } from "@legion/sim";
 import {
+  CREEP_HOLDING,
+  CREEP_LEAKED,
+  CREEP_MOVING,
+  FIGHT_SCALE,
+  MAX_ZOOM,
+  bodyRadius,
   buildCommand,
+  creepHolding,
+  creepPoint,
+  creepTint,
   fitLane,
+  focusFrame,
+  leadCreep,
   lockSend,
   nearestCell,
+  nearestCreep,
   prepareSeconds,
   project,
   refusalText,
   rootTowers,
+  screenToWorld,
   sellPayout,
+  shotFired,
   unlockSend,
+  watchPoint,
 } from "./board.ts";
 
 test("a known lane point lands in the fitted rectangle", () => {
@@ -101,6 +116,72 @@ test("the same button waits for the report or a later snapshot", () => {
   assert.equal(unlockSend(first, 11, false), null);
   assert.equal(unlockSend(first, 10, true), null);
 });
+
+test("the fight camera keeps the watched point in the middle of the gap", () => {
+  const frame = focusFrame(390, 700, { x: 100, y: 200 }, 1, 120, 80);
+  assert.equal(frame.scale, FIGHT_SCALE);
+  const screen = project(frame, { x: 100, y: 200 });
+  assert.equal(screen.x, 195);
+  assert.equal(screen.y, 120 + (700 - 120 - 80) / 2);
+  assert.deepEqual(screenToWorld(frame, screen), { x: 100, y: 200 });
+  assert.equal(focusFrame(390, 700, { x: 0, y: 0 }, 10).scale, FIGHT_SCALE * MAX_ZOOM);
+  assert.deepEqual(watchPoint(null), towerPosition(LEFT_LANE, 5, "north"));
+});
+
+test("bodies, aim, and motion use the world sizes", () => {
+  assert.equal(bodyRadius(16, 0.5), 8);
+  assert.equal(bodyRadius(16, 0.06), 6);
+  const near = creep({ id: 2, x: 10, y: 0, distance: 10 });
+  const far = creep({ id: 1, x: 400, y: 0, distance: 40 });
+  assert.equal(nearestCreep({ x: 0, y: 0, acquire: 200 }, [far, near])?.id, 2);
+  assert.equal(
+    creepHolding(near, [
+      {
+        id: 1,
+        x: 10,
+        y: 0,
+        collision: 16,
+        range: 500,
+        acquire: 600,
+        cooldownMs: 0,
+        fighting: true,
+      },
+    ]),
+    true,
+  );
+  assert.equal(creepHolding(far, []), false);
+  assert.deepEqual(creepPoint({ x: 0, y: 0 }, { x: 10, y: 20 }, 0.5), { x: 5, y: 10 });
+  assert.deepEqual(creepPoint(undefined, { x: 10, y: 20 }, 0.5), { x: 10, y: 20 });
+  assert.equal(shotFired(0, 900), true);
+  assert.equal(shotFired(900, 800), false);
+  assert.equal(shotFired(undefined, 900), false);
+  assert.equal(leadCreep([near, far])?.id, 1);
+  assert.equal(creepTint(near, false), CREEP_MOVING);
+  assert.equal(creepTint(near, true), CREEP_HOLDING);
+  assert.equal(creepTint({ ...near, leaked: true }, false), CREEP_LEAKED);
+});
+
+function creep(over: Partial<CreepState> & Pick<CreepState, "id" | "x" | "y">): CreepState {
+  return {
+    creepId: "h000",
+    hp: 10,
+    maxHp: 10,
+    armor: 0,
+    armorType: "medium",
+    attackType: "normal",
+    damage: 1,
+    cooldownMs: 0,
+    attackMs: 1000,
+    range: 100,
+    acquire: 200,
+    collision: 16,
+    moveSpeed: 270,
+    bounty: 1,
+    distance: 0,
+    leaked: false,
+    ...over,
+  };
+}
 
 test("prepare time rounds up, and a refusal is one Russian line", () => {
   assert.equal(prepareSeconds(90_000), 90);

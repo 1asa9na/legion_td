@@ -73,6 +73,27 @@ h1 {
   margin: 0 0 4px;
 }
 
+.view-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.view-toggle button {
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid #46583c;
+  border-radius: 10px;
+  background: transparent;
+  color: #e7e4d8;
+  font: inherit;
+}
+
+.view-toggle button[aria-pressed="true"] {
+  background: #2c3826;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
