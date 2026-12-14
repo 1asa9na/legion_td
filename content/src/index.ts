@@ -6,6 +6,7 @@ export type {
   CombatStats,
   Creep,
   FieldData,
+  WorldMap,
   King,
   Point,
   Rect,

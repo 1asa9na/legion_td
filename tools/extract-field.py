@@ -28,13 +28,20 @@ NO_WALK = 0x02
 NO_BUILD = 0x08
 
 # Crops around P1's regions. Walls inside them are read from wpm.
-YARD = {"originX": -6464, "originY": 2272, "cols": 40, "rows": 69}
+# The yard now runs from the spawn, through the mid band and the corridor, down
+# to the top of the king's platform (the two crops overlap by one row of cells).
+YARD = {"originX": -6464, "originY": -1632, "cols": 55, "rows": 130}
 KING = {"originX": -4608, "originY": -4160, "cols": 34, "rows": 41}
 
 # The arm of the build zone ends at x -4032, and the mid corridor starts there.
 GATE = {"minX": -4096, "minY": 2336, "maxX": -3904, "maxY": 3296}
 
+# The whole playable map, for drawing: both teams' halves.
+WORLD = {"originX": -6784, "originY": -4608, "cols": 212, "rows": 180}
+
 REGIONS = (
+    "WarpCheck1",
+    "LWarpCheckMid",
     "1",
     "P1BuildArea",
     "LMidLeft",
@@ -166,6 +173,60 @@ class Pathing:
         }
 
 
+def world_map(pathing: "Pathing", crop: dict) -> dict:
+    """One character per cell: 0 wall, 1 walkable, 2 walkable and buildable by someone."""
+    rows = []
+    for row in range(crop["rows"]):
+        line = []
+        for col in range(crop["cols"]):
+            x = crop["originX"] + col * CELL
+            y = crop["originY"] + row * CELL
+            samples = [
+                (x + SOURCE_CELL / 2 + sx * SOURCE_CELL, y + SOURCE_CELL / 2 + sy * SOURCE_CELL)
+                for sx in (0, 1)
+                for sy in (0, 1)
+            ]
+            if not all(pathing.walkable(px, py) for px, py in samples):
+                line.append("0")
+            elif all(pathing.buildable(px, py) for px, py in samples):
+                line.append("2")
+            else:
+                line.append("1")
+        rows.append("".join(line))
+    return {**crop, "cells": rows}
+
+
+def connected(arena: dict, start: dict, goal: dict) -> bool:
+    """Eight-way flood fill over walkable cells, corners only through open sides."""
+    cols, rows = arena["cols"], arena["rows"]
+
+    def cell(point: dict) -> tuple[int, int]:
+        return (
+            int((point["x"] - arena["originX"]) // CELL),
+            int((point["y"] - arena["originY"]) // CELL),
+        )
+
+    def open_(col: int, row: int) -> bool:
+        return 0 <= col < cols and 0 <= row < rows and arena["walkable"][row][col] == "1"
+
+    start_cell, goal_cell = cell(start), cell(goal)
+    if not open_(*start_cell) or not open_(*goal_cell):
+        return False
+    seen = {start_cell}
+    queue = [start_cell]
+    while queue:
+        col, row = queue.pop()
+        for dc, dr in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            nc, nr = col + dc, row + dr
+            if (nc, nr) in seen or not open_(nc, nr):
+                continue
+            if dc and dr and not (open_(col + dc, row) and open_(col, row + dr)):
+                continue
+            seen.add((nc, nr))
+            queue.append((nc, nr))
+    return goal_cell in seen
+
+
 def inside(point: dict, rect: dict) -> bool:
     return (
         rect["minX"] <= point["x"] <= rect["maxX"]
@@ -214,6 +275,10 @@ def main() -> None:
             if rect["minX"] < x0 or rect["maxX"] > x1 or rect["minY"] < y0 or rect["maxY"] > y1:
                 raise SystemExit(f"{name} crop {crop} does not cover region {region_name}: {rect}")
 
+    yard_end = YARD["originY"]
+    if not (yard_end <= king_warp["y"] < yard_end + YARD["rows"] * CELL):
+        raise SystemExit("the yard crop does not reach the king warp point")
+
     pathing = Pathing(width, height, payload)
     build_rect = regions["P1BuildArea"]
     yard = pathing.arena(YARD, build_rect)
@@ -230,6 +295,17 @@ def main() -> None:
         if not pathing.walkable(point["x"], point["y"]):
             raise SystemExit(f"{label} point {point} is not walkable")
 
+    if not connected(yard, spawn, king_warp):
+        raise SystemExit("no walkable path from the spawn to the king warp point")
+
+    warp_zone = {
+        "minX": min(regions["WarpCheck1"]["minX"], regions["LWarpCheckMid"]["minX"]),
+        "minY": min(regions["WarpCheck1"]["minY"], regions["LWarpCheckMid"]["minY"]),
+        "maxX": max(regions["WarpCheck1"]["maxX"], regions["LWarpCheckMid"]["maxX"]),
+        "maxY": max(regions["WarpCheck1"]["maxY"], regions["LWarpCheckMid"]["maxY"]),
+    }
+    world = world_map(pathing, WORLD)
+
     build_cells = sum(row.count("1") for row in yard["buildable"])
     if build_cells == 0:
         raise SystemExit("the yard crop has no buildable cells")
@@ -242,7 +318,10 @@ def main() -> None:
         "arenas": {"yard": yard, "king": king_arena},
         "spawn": spawn,
         "spawnRect": half_open(regions["1"]),
-        "yardPath": [mid, gate_point],
+        # Attack-move points: the mid band, then the corridor down to the king's platform.
+        "yardPath": [mid, king_warp],
+        "warpZone": half_open(warp_zone),
+        "world": world,
         "gate": gate,
         "kingWarp": king_warp,
         "king": king,

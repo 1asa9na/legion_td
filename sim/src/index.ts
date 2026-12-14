@@ -11,6 +11,7 @@ export {
   isBuildable,
   isOpen,
   isWalkable,
+  lineOpen,
   makeGrid,
   nearestCellCenter,
   worldToCell,
@@ -27,6 +28,7 @@ export {
   createMatch,
   isYardOpen,
   step,
+  DEFAULT_ASSIST_RADIUS,
 } from "./match.js";
 export type {
   ArenaId,

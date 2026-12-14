@@ -234,21 +234,24 @@ export function App() {
 
           <footer className="bottom">
             <div className="toolbar">
-              <div className="seg" role="group" aria-label="Арена">
-                <button
-                  type="button"
-                  className={snapshot.focus === "yard" ? "on" : ""}
-                  onClick={() => game?.setFocus("yard")}
-                >
-                  Поле
-                </button>
-                <button
-                  type="button"
-                  className={snapshot.focus === "king" ? "on" : ""}
-                  onClick={() => game?.setFocus("king")}
-                >
-                  Король
-                </button>
+              <div className="seg" role="group" aria-label="Вид">
+                {(
+                  [
+                    ["yard", "Поле"],
+                    ["corridor", "Коридор"],
+                    ["king", "Король"],
+                    ["map", "Вся карта"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={snapshot.focus === id ? "on" : ""}
+                    onClick={() => game?.setFocus(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
 
