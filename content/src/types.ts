@@ -119,6 +119,18 @@ export interface ArenaData {
 }
 
 /**
+ * The whole playable map, one character per cell: "0" wall, "1" walkable,
+ * "2" walkable and buildable by some player. Used for drawing, not for the sim.
+ */
+export interface WorldMap {
+  originX: number;
+  originY: number;
+  cols: number;
+  rows: number;
+  cells: readonly string[];
+}
+
+/**
  * The playing field the sim uses. Everything is in Warcraft world coordinates,
  * the same ones the map triggers pass around. P1's quarter of the map is split
  * into the yard, where the wave and the towers meet, and the king's platform.
@@ -135,11 +147,17 @@ export interface FieldData {
   /** Where the wave appears. */
   spawn: Point;
   spawnRect: Rect;
-  /** Attack-move points the creeps get in the yard. */
+  /** Attack-move points the creeps get: the mid band, then down the corridor to the king. */
   yardPath: readonly Point[];
-  /** Rect on the east edge of the yard that sends creeps to the king. */
+  /**
+   * While a living creep is inside this rect the fighters stay on the field.
+   * When none is, they are warped to the king (hull of WarpCheck1 and LWarpCheckMid).
+   */
+  warpZone: Rect;
+  world: WorldMap;
+  /** Rect on the east edge of the yard where a creep stops paying bounty. */
   gate: Rect;
-  /** Where warped creeps step into the king arena. */
+  /** Where the corridor meets the king's platform. Creeps hand over to the king arena here. */
   kingWarp: Point;
   /** The king's position and the spot fighters are warped to. */
   king: Point;

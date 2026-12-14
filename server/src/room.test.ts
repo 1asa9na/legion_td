@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
-import { mech } from "@legion/content";
+import { field, mech } from "@legion/content";
 import { Client } from "colyseus.js";
 import type { MatchState } from "@legion/sim";
 import { createGameServer } from "./game.js";
@@ -75,7 +75,7 @@ test("the match room rejects a browser and plays one signed player", async (t) =
   assert.equal(opened.towers.length, 0);
 
   const reportPromise = once<RoomReport>(room, "report");
-  room.send("command", { type: "build", fighterId: peewee.fighterId, col: 10, row: 30 });
+  room.send("command", { type: "build", fighterId: peewee.fighterId, col: 10, row: (2272 - field.arenas.yard.originY) / field.cell + 30 });
   const report = await reportPromise;
   assert.equal(report.ok, true);
 

@@ -1,10 +1,12 @@
 import { Application, Container, Graphics } from "pixi.js";
+import { clampToMap, fitBox, zoomAbout, type Camera } from "./camera";
 import {
   creeps as catalogCreeps,
   field,
   mech,
   waves as catalogWaves,
   type AttackType,
+  type Rect,
   type Tower,
 } from "@legion/content";
 
@@ -13,6 +15,9 @@ import {
   canBuildAt,
   createMatch,
   step,
+  flowAt,
+  insideRect,
+  lineOpen,
   worldToCell,
   type ArenaId,
   type Command,
@@ -94,7 +99,7 @@ export interface Snapshot {
   kingMaxHp: number;
   towerCount: number;
   creepCount: number;
-  focus: ArenaId;
+  focus: FocusId | "free";
   paused: boolean;
   speed: number;
   placing: string | null;
@@ -111,11 +116,14 @@ export interface Snapshot {
   gate: { x: number; y: number };
 }
 
+/** Camera presets. Panning or zooming by hand leaves them, and the focus reads "free". */
+export type FocusId = "yard" | "corridor" | "king" | "map";
+
 export interface GameHandle {
   selectTower(fighterId: string | null): void;
   command(command: Command): void;
   setState(state: MatchState): void;
-  setFocus(arena: ArenaId): void;
+  setFocus(view: FocusId): void;
   setPaused(paused: boolean): void;
   setSpeed(speed: number): void;
   restart(): void;
@@ -126,12 +134,6 @@ export interface MountOptions {
   onSnapshot(snapshot: Snapshot): void;
   onCommand?(command: Command): void;
   remote?: boolean;
-}
-
-interface Camera {
-  scale: number;
-  x: number;
-  y: number;
 }
 
 interface UnitPosition {
@@ -172,14 +174,16 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
 
   const world = new Container();
   const floor = new Graphics();
+  const overlay = new Graphics();
   const units = new Graphics();
-  world.addChild(floor, units);
+  world.addChild(floor, overlay, units);
   app.stage.addChild(world);
 
   let match = createMatch();
   let cam: Camera = { scale: 1, x: 0, y: 0 };
-  let focus: ArenaId = "yard";
+  let focus: FocusId | "free" = "yard";
   let focusLocked = false;
+  let glide: Camera | null = null;
   let paused = false;
   let speed = 1;
   let placing: string | null = null;
@@ -200,136 +204,53 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
     message = { text, tone, at: performance.now() };
   }
 
-  function fitCamera(): void {
-    const arena = field.arenas[focus];
-    const width = arena.cols * field.cell;
-    const height = arena.rows * field.cell;
-    const availableWidth = Math.max(40, app.screen.width - SIDE_INSET * 2);
-    const availableHeight = Math.max(40, app.screen.height - TOP_INSET - BOTTOM_INSET);
-    const scale = Math.min(availableWidth / (width + 96), availableHeight / (height + 96));
-    const centerX = arena.originX + width / 2;
-    const centerY = arena.originY + height / 2;
-    cam = {
-      scale,
-      x: SIDE_INSET + availableWidth / 2 - centerX * scale,
-      y: TOP_INSET + availableHeight / 2 + centerY * scale,
+  const cell = field.cell;
+  const worldRect: Rect = {
+    minX: field.world.originX,
+    minY: field.world.originY,
+    maxX: field.world.originX + field.world.cols * cell,
+    maxY: field.world.originY + field.world.rows * cell,
+  };
+  const kingArena = field.arenas.king;
+  const VIEWS: Record<FocusId, Rect> = {
+    // P1's field: the strip, the mid band and the spawn above it.
+    yard: { minX: -6464, minY: 2272, maxX: -3904, maxY: 6688 },
+    corridor: {
+      minX: -4608,
+      minY: kingArena.originY + kingArena.rows * cell - 64,
+      maxX: -2944,
+      maxY: 3456,
+    },
+    king: {
+      minX: kingArena.originX,
+      minY: kingArena.originY,
+      maxX: kingArena.originX + kingArena.cols * cell,
+      maxY: kingArena.originY + kingArena.rows * cell,
+    },
+    map: worldRect,
+  };
+  const MAX_SCALE = 1.6;
+
+  function area(): { left: number; top: number; width: number; height: number } {
+    return {
+      left: SIDE_INSET,
+      top: TOP_INSET,
+      width: Math.max(40, app.screen.width - SIDE_INSET * 2),
+      height: Math.max(40, app.screen.height - TOP_INSET - BOTTOM_INSET),
     };
-    world.scale.set(scale, -scale);
-    world.position.set(cam.x, cam.y);
   }
 
-  function drawFloor(): void {
-    const arena = field.arenas[focus];
-    const cell = field.cell;
-    const lineWidth = 0.8 / cam.scale;
-    const buildableAt = (col: number, row: number): boolean =>
-      arena.buildable[row]?.[col] === "1";
-    floor.clear();
+  function fitRect(rect: Rect, pad = 96): Camera {
+    return fitBox(rect, area(), pad);
+  }
 
-    for (let row = 0; row < arena.rows; row += 1) {
-      for (let col = 0; col < arena.cols; col += 1) {
-        const x = arena.originX + col * cell;
-        const y = arena.originY + row * cell;
-        const walkable = arena.walkable[row]?.[col] === "1";
-        const buildable = buildableAt(col, row);
-        const centerX = x + cell / 2;
-        const centerY = y + cell / 2;
-        // The base behind the wall is walkable on the pathing map but no wave
-        // ever uses it. Draw it as void so the build strip reads as the board.
-        const unusedBase =
-          focus === "yard" && centerX > -4992 && centerY > 3424 && !buildable;
-        if (!walkable || unusedBase) {
-          floor.rect(x, y, cell, cell).fill({ color: 0x070905 });
-        } else if (focus === "king") {
-          const checker = (col + row) % 2 === 0 ? 0x1f2818 : 0x222c1a;
-          floor.rect(x, y, cell, cell).fill({ color: checker });
-        } else if (buildable) {
-          const checker = (col + row) % 2 === 0 ? 0x2c4020 : 0x31471f;
-          floor.rect(x, y, cell, cell).fill({ color: checker });
-        } else if (centerY > 5088 && centerX < -5120) {
-          floor.rect(x, y, cell, cell).fill({ color: 0x1d2915 });
-        } else {
-          floor.rect(x, y, cell, cell).fill({ color: 0x151a10 });
-        }
-      }
-    }
+  function minScale(): number {
+    return fitRect(worldRect, 0).scale * 0.9;
+  }
 
-    for (let col = 0; col <= arena.cols; col += 1) {
-      const x = arena.originX + col * cell;
-      floor
-        .moveTo(x, arena.originY)
-        .lineTo(x, arena.originY + arena.rows * cell)
-        .stroke({ width: lineWidth, color: 0x33472a, alpha: 0.4 });
-    }
-    for (let row = 0; row <= arena.rows; row += 1) {
-      const y = arena.originY + row * cell;
-      floor
-        .moveTo(arena.originX, y)
-        .lineTo(arena.originX + arena.cols * cell, y)
-        .stroke({ width: lineWidth, color: 0x33472a, alpha: 0.4 });
-    }
-
-    if (focus === "yard") {
-      // Trace only the outside of the buildable L, not the rectangular region.
-      for (let row = 0; row < arena.rows; row += 1) {
-        for (let col = 0; col < arena.cols; col += 1) {
-          if (!buildableAt(col, row)) continue;
-          const x = arena.originX + col * cell;
-          const y = arena.originY + row * cell;
-          if (!buildableAt(col - 1, row)) floor.moveTo(x, y).lineTo(x, y + cell);
-          if (!buildableAt(col + 1, row)) floor.moveTo(x + cell, y).lineTo(x + cell, y + cell);
-          if (!buildableAt(col, row - 1)) floor.moveTo(x, y).lineTo(x + cell, y);
-          if (!buildableAt(col, row + 1)) floor.moveTo(x, y + cell).lineTo(x + cell, y + cell);
-        }
-      }
-      floor.stroke({ width: 2.2 / cam.scale, color: 0x8ed278, alpha: 0.8 });
-
-      const spawn = field.spawnRect;
-      floor
-        .rect(spawn.minX, spawn.minY, spawn.maxX - spawn.minX, spawn.maxY - spawn.minY)
-        .fill({ color: 0x5ec8ff, alpha: 0.06 })
-        .stroke({ width: 2 / cam.scale, color: 0x5ec8ff, alpha: 0.6 });
-      floor
-        .circle(field.spawn.x, field.spawn.y, 46)
-        .fill({ color: 0x5ec8ff, alpha: 0.18 })
-        .stroke({ width: 2 / cam.scale, color: 0x5ec8ff, alpha: 0.8 });
-
-      // A faint dotted line from the spawn, through the mid point, to the gate.
-      const points = [field.spawn, ...field.yardPath];
-      for (let index = 1; index < points.length; index += 1) {
-        const from = points[index - 1];
-        const to = points[index];
-        const length = Math.hypot(to.x - from.x, to.y - from.y);
-        const steps = Math.max(1, Math.floor(length / 110));
-        for (let step = 0; step <= steps; step += 1) {
-          const t = step / steps;
-          floor
-            .circle(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, 8)
-            .fill({ color: 0x5ec8ff, alpha: 0.28 });
-        }
-      }
-      const gate = field.gate;
-      floor
-        .rect(gate.minX, gate.minY, gate.maxX - gate.minX, gate.maxY - gate.minY)
-        .fill({ color: 0xffb347, alpha: 0.12 })
-        .stroke({ width: 2 / cam.scale, color: 0xffb347, alpha: 0.7 });
-    } else {
-      const king = field.king;
-      floor
-        .circle(king.x, king.y, 150)
-        .fill({ color: 0xe5b84b, alpha: 0.06 })
-        .stroke({ width: 2 / cam.scale, color: 0xe5b84b, alpha: 0.3 });
-      const defend = field.kingDefend;
-      floor
-        .circle(defend.x, defend.y, 90)
-        .fill({ color: 0x66e3a0, alpha: 0.05 })
-        .stroke({ width: 2 / cam.scale, color: 0x66e3a0, alpha: 0.35 });
-      const spawn = field.kingWarp;
-      floor
-        .circle(spawn.x, spawn.y, 50)
-        .fill({ color: 0xb06ad9, alpha: 0.16 })
-        .stroke({ width: 2 / cam.scale, color: 0xb06ad9, alpha: 0.55 });
-    }
+  /** Keeps the middle of the screen over the map, so you cannot drag it away. */
+  function clampCamera(): void {
+    cam = clampToMap(cam, area(), worldRect, minScale(), MAX_SCALE);
   }
 
   function applyCamera(): void {
@@ -337,17 +258,219 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
     world.position.set(cam.x, cam.y);
   }
 
-  function setFocus(arena: ArenaId, lock = true): void {
-    if (arena === focus) {
-      if (lock) focusLocked = true;
-      return;
-    }
-    focus = arena;
+  function goTo(view: FocusId, lock = true): void {
+    focus = view;
     if (lock) focusLocked = true;
-    fitCamera();
-    drawFloor();
-    applyCamera();
+    glide = fitRect(VIEWS[view]);
     snapshot();
+  }
+
+  /** The user took the camera: stop gliding and stop auto-following. */
+  function takeCamera(): void {
+    glide = null;
+    focusLocked = true;
+    if (focus !== "free") {
+      focus = "free";
+      snapshot();
+    }
+  }
+
+  function zoomAt(screenX: number, screenY: number, factor: number): void {
+    cam = zoomAbout(cam, screenX, screenY, factor, minScale(), MAX_SCALE);
+    clampCamera();
+    applyCamera();
+  }
+
+  function stepGlide(): void {
+    if (!glide) return;
+    const k = 0.2;
+    cam.scale += (glide.scale - cam.scale) * k;
+    cam.x += (glide.x - cam.x) * k;
+    cam.y += (glide.y - cam.y) * k;
+    const close =
+      Math.abs(glide.scale - cam.scale) < glide.scale * 0.002 &&
+      Math.abs(glide.x - cam.x) < 0.5 &&
+      Math.abs(glide.y - cam.y) < 0.5;
+    if (close) {
+      cam = { ...glide };
+      glide = null;
+    }
+    applyCamera();
+  }
+
+  const CHECKER_BUILD = [0x2c4020, 0x31471f] as const;
+  const CHECKER_KING = [0x1f2818, 0x222c1a] as const;
+  const WORLD_COLORS: Record<string, number> = { "0": 0x070905, "1": 0x151a10, "2": 0x1d2915 };
+
+  /** Walls, floor and the grid. It never changes, so it is drawn once. */
+  function drawFloor(): void {
+    floor.clear();
+    const map = field.world;
+    for (let row = 0; row < map.rows; row += 1) {
+      const line = map.cells[row];
+      let col = 0;
+      while (col < map.cols) {
+        const kind = line[col];
+        let end = col + 1;
+        while (end < map.cols && line[end] === kind) end += 1;
+        floor
+          .rect(map.originX + col * cell, map.originY + row * cell, (end - col) * cell, cell)
+          .fill({ color: WORLD_COLORS[kind] ?? WORLD_COLORS["0"] });
+        col = end;
+      }
+    }
+
+    const yard = field.arenas.yard;
+    for (let row = 0; row < yard.rows; row += 1) {
+      for (let col = 0; col < yard.cols; col += 1) {
+        if (yard.buildable[row]?.[col] !== "1") continue;
+        floor
+          .rect(yard.originX + col * cell, yard.originY + row * cell, cell, cell)
+          .fill({ color: CHECKER_BUILD[(col + row) % 2] });
+      }
+    }
+    for (let row = 0; row < kingArena.rows; row += 1) {
+      for (let col = 0; col < kingArena.cols; col += 1) {
+        if (kingArena.walkable[row]?.[col] !== "1") continue;
+        floor
+          .rect(kingArena.originX + col * cell, kingArena.originY + row * cell, cell, cell)
+          .fill({ color: CHECKER_KING[(col + row) % 2] });
+      }
+    }
+
+    for (const arena of [yard, kingArena]) {
+      for (let col = 0; col <= arena.cols; col += 1) {
+        const x = arena.originX + col * cell;
+        floor.moveTo(x, arena.originY).lineTo(x, arena.originY + arena.rows * cell);
+      }
+      for (let row = 0; row <= arena.rows; row += 1) {
+        const y = arena.originY + row * cell;
+        floor.moveTo(arena.originX, y).lineTo(arena.originX + arena.cols * cell, y);
+      }
+    }
+    floor.stroke({ width: 1, color: 0x33472a, alpha: 0.35, pixelLine: true });
+  }
+
+  // The outside edge of P1's build zone, in world coordinates.
+  const buildEdges: [number, number, number, number][] = [];
+  {
+    const yard = field.arenas.yard;
+    const at = (col: number, row: number): boolean => yard.buildable[row]?.[col] === "1";
+    for (let row = 0; row < yard.rows; row += 1) {
+      for (let col = 0; col < yard.cols; col += 1) {
+        if (!at(col, row)) continue;
+        const x = yard.originX + col * cell;
+        const y = yard.originY + row * cell;
+        if (!at(col - 1, row)) buildEdges.push([x, y, x, y + cell]);
+        if (!at(col + 1, row)) buildEdges.push([x + cell, y, x + cell, y + cell]);
+        if (!at(col, row - 1)) buildEdges.push([x, y, x + cell, y]);
+        if (!at(col, row + 1)) buildEdges.push([x, y + cell, x + cell, y + cell]);
+      }
+    }
+  }
+
+  /**
+   * The route the wave takes: the flow field's path, pulled straight wherever a
+   * creep could see the next point. It bends around towers. Cached until the
+   * set of towers changes.
+   */
+  let routeKey = "";
+  let route: { x: number; y: number }[] = [];
+  function routePoints(): { x: number; y: number }[] {
+    const key = match.state.towers.map((tower) => tower.id).join(",");
+    if (key === routeKey && route.length > 0) return route;
+    routeKey = key;
+    const { yard, yardFlows } = match.rules;
+    const raw: { x: number; y: number }[] = [{ x: field.spawn.x, y: field.spawn.y }];
+    const trace = (
+      start: { x: number; y: number },
+      flow: typeof yardFlows.mid,
+      stop: { x: number; y: number },
+    ): { x: number; y: number } => {
+      let x = start.x;
+      let y = start.y;
+      for (let guard = 0; guard < 400; guard += 1) {
+        if (Math.hypot(stop.x - x, stop.y - y) < cell * 1.5) break;
+        const dir = flowAt(yard, flow, x, y);
+        if (!dir) break;
+        x += dir.x * cell;
+        y += dir.y * cell;
+        raw.push({ x, y });
+      }
+      return { x, y };
+    };
+    const [mid, end] = field.yardPath;
+    const reached = trace(field.spawn, yardFlows.mid, mid);
+    if (end) trace(reached, yardFlows.gate, end);
+
+    const smooth: { x: number; y: number }[] = [raw[0]];
+    let anchor = 0;
+    while (anchor < raw.length - 1) {
+      let far = anchor + 1;
+      for (let index = raw.length - 1; index > anchor + 1; index -= 1) {
+        if (lineOpen(yard, raw[anchor].x, raw[anchor].y, raw[index].x, raw[index].y, 14, true)) {
+          far = index;
+          break;
+        }
+      }
+      smooth.push(raw[far]);
+      anchor = far;
+    }
+    route = smooth;
+    return route;
+  }
+
+  /** Markers and outlines. Their line widths depend on the zoom, so they are redrawn every frame. */
+  function drawOverlay(): void {
+    overlay.clear();
+    for (const [x0, y0, x1, y1] of buildEdges) overlay.moveTo(x0, y0).lineTo(x1, y1);
+    overlay.stroke({ width: 2.2 / cam.scale, color: 0x8ed278, alpha: 0.8 });
+
+    const spawn = field.spawnRect;
+    overlay
+      .rect(spawn.minX, spawn.minY, spawn.maxX - spawn.minX, spawn.maxY - spawn.minY)
+      .fill({ color: 0x5ec8ff, alpha: 0.06 })
+      .stroke({ width: 2 / cam.scale, color: 0x5ec8ff, alpha: 0.6 });
+    overlay
+      .circle(field.spawn.x, field.spawn.y, 46)
+      .fill({ color: 0x5ec8ff, alpha: 0.18 })
+      .stroke({ width: 2 / cam.scale, color: 0x5ec8ff, alpha: 0.8 });
+
+    const path = routePoints();
+    for (let index = 1; index < path.length; index += 1) {
+      const from = path[index - 1];
+      const to = path[index];
+      const length = Math.hypot(to.x - from.x, to.y - from.y);
+      const dots = Math.max(1, Math.floor((length * cam.scale) / 14));
+      for (let dot = 0; dot <= dots; dot += 1) {
+        const t = dot / dots;
+        overlay
+          .circle(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, 2.2 / cam.scale)
+          .fill({ color: 0x5ec8ff, alpha: 0.4 });
+      }
+    }
+
+    const gate = field.noBounty;
+    overlay
+      .rect(gate.minX, gate.minY, gate.maxX - gate.minX, gate.maxY - gate.minY)
+      .fill({ color: 0xffb347, alpha: 0.06 })
+      .stroke({ width: 2 / cam.scale, color: 0xffb347, alpha: 0.55 });
+
+    const king = field.king;
+    overlay
+      .circle(king.x, king.y, 150)
+      .fill({ color: 0xe5b84b, alpha: 0.06 })
+      .stroke({ width: 2 / cam.scale, color: 0xe5b84b, alpha: 0.3 });
+    const defend = field.kingDefend;
+    overlay
+      .circle(defend.x, defend.y, 90)
+      .fill({ color: 0x66e3a0, alpha: 0.05 })
+      .stroke({ width: 2 / cam.scale, color: 0x66e3a0, alpha: 0.35 });
+    const entry = field.kingWarp;
+    overlay
+      .circle(entry.x, entry.y, 50)
+      .fill({ color: 0xb06ad9, alpha: 0.16 })
+      .stroke({ width: 2 / cam.scale, color: 0xb06ad9, alpha: 0.55 });
   }
 
   function capture(): Map<number, UnitPosition> {
@@ -432,27 +555,20 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
 
     if (match.state.phase === "prepare" && lastPhase === "combat") {
       focusLocked = false;
-      if (focus !== "yard") {
-        focus = "yard";
-        fitCamera();
-        drawFloor();
-        applyCamera();
-      }
+      goTo("yard", false);
       selectedTowerId = null;
     }
     lastPhase = match.state.phase;
 
-    if (!focusLocked) {
-      const kingAction =
-        match.state.creeps.some((creep) => creep.arena === "king") ||
-        match.state.towers.some((tower) => tower.fighting && tower.arena === "king");
-      const yardAction = match.state.creeps.some((creep) => creep.arena === "yard");
-      if (kingAction && !yardAction && focus !== "king") {
-        focus = "king";
-        fitCamera();
-        drawFloor();
-        applyCamera();
-      }
+    if (!focusLocked && match.state.phase === "combat") {
+      // Follow the wave: the field while any creep is on it, then the corridor,
+      // then the king's platform.
+      const living = match.state.creeps.filter((creep) => creep.hp > 0);
+      let wanted: FocusId | null = null;
+      if (living.some((creep) => insideRect(creep, field.warpZone))) wanted = "yard";
+      else if (living.some((creep) => creep.arena === "yard")) wanted = "corridor";
+      else if (living.length > 0) wanted = "king";
+      if (wanted && wanted !== focus) goTo(wanted, false);
     }
 
     if (match.state.outcome !== "playing") {
@@ -756,6 +872,8 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
   }
 
   function render(now: number): void {
+    stepGlide();
+    drawOverlay();
     units.clear();
     const alpha = paused ? 1 : Math.max(0, Math.min(1, (now - tickAt) / TICK_MS));
     const state = match.state;
@@ -791,21 +909,34 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
     drawEffects(now);
   }
 
-  const pointer = (event: PointerEvent): void => {
-    if (event.button !== undefined && event.button !== 0) return;
+  const DRAG_PX = 8;
+  const touches = new Map<number, { x: number; y: number }>();
+  let tap: { x: number; y: number; moved: boolean } | null = null;
+  let pinchSpan = 0;
+
+  const local = (event: PointerEvent | WheelEvent): { x: number; y: number } => {
     const bounds = app.canvas.getBoundingClientRect();
-    const screenX = event.clientX - bounds.left;
-    const screenY = event.clientY - bounds.top;
+    return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+  };
+  const span = (): number => {
+    const [a, b] = [...touches.values()];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  const middle = (): { x: number; y: number } => {
+    const [a, b] = [...touches.values()];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  };
+
+  function tapAt(screenX: number, screenY: number): void {
     const worldX = (screenX - cam.x) / cam.scale;
     const worldY = (cam.y - screenY) / cam.scale;
-    if (focus !== "yard") return;
-    const cell = worldToCell(match.rules.yard, worldX, worldY);
+    const hit = worldToCell(match.rules.yard, worldX, worldY);
     const tower = match.state.towers.find(
       (item) =>
-        cell.col >= item.col &&
-        cell.col < item.col + match.rules.footprint &&
-        cell.row >= item.row &&
-        cell.row < item.row + match.rules.footprint,
+        hit.col >= item.col &&
+        hit.col < item.col + match.rules.footprint &&
+        hit.row >= item.row &&
+        hit.row < item.row + match.rules.footprint,
     );
     if (tower) {
       selectedTowerId = tower.id;
@@ -815,16 +946,78 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
     }
     if (!placing) {
       selectedTowerId = null;
-      setMessage("Выбери башню на панели снизу", "info");
       snapshot();
       return;
     }
-    if (!canBuildAt(match, cell.col, cell.row)) {
+    if (!canBuildAt(match, hit.col, hit.row)) {
       setMessage("Здесь строить нельзя", "error");
       snapshot();
       return;
     }
-    dispatch({ type: "build", fighterId: placing, col: cell.col, row: cell.row });
+    dispatch({ type: "build", fighterId: placing, col: hit.col, row: hit.row });
+  }
+
+  const onDown = (event: PointerEvent): void => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    app.canvas.setPointerCapture(event.pointerId);
+    const at = local(event);
+    touches.set(event.pointerId, at);
+    if (touches.size === 1) {
+      tap = { ...at, moved: false };
+    } else {
+      if (tap) tap.moved = true;
+      pinchSpan = span();
+    }
+  };
+
+  const onMove = (event: PointerEvent): void => {
+    const before = touches.get(event.pointerId);
+    if (!before) return;
+    const at = local(event);
+    touches.set(event.pointerId, at);
+    if (touches.size >= 2) {
+      const now = span();
+      if (pinchSpan > 0 && now > 0) {
+        takeCamera();
+        const center = middle();
+        zoomAt(center.x, center.y, now / pinchSpan);
+      }
+      pinchSpan = now;
+      return;
+    }
+    if (tap && !tap.moved && Math.hypot(at.x - tap.x, at.y - tap.y) > DRAG_PX) {
+      tap.moved = true;
+      takeCamera();
+    }
+    if (tap?.moved) {
+      cam.x += at.x - before.x;
+      cam.y += at.y - before.y;
+      clampCamera();
+      applyCamera();
+    }
+  };
+
+  const onUp = (event: PointerEvent): void => {
+    if (!touches.delete(event.pointerId)) return;
+    if (touches.size === 0) {
+      const at = local(event);
+      if (tap && !tap.moved) tapAt(at.x, at.y);
+      tap = null;
+      pinchSpan = 0;
+    }
+  };
+
+  const onCancel = (event: PointerEvent): void => {
+    touches.delete(event.pointerId);
+    tap = null;
+    pinchSpan = 0;
+  };
+
+  const onWheel = (event: WheelEvent): void => {
+    event.preventDefault();
+    takeCamera();
+    const at = local(event);
+    zoomAt(at.x, at.y, Math.exp(-event.deltaY * 0.0015));
   };
 
   function frame(now: number): void {
@@ -848,18 +1041,26 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
     const width = Math.max(1, host.clientWidth);
     const height = Math.max(1, host.clientHeight);
     app.renderer.resize(width, height);
-    fitCamera();
-    drawFloor();
+    if (focus !== "free") {
+      cam = fitRect(VIEWS[focus]);
+      glide = null;
+    } else {
+      clampCamera();
+    }
     applyCamera();
   }
 
   const observer = new ResizeObserver(resize);
   observer.observe(host);
   window.addEventListener("resize", resize);
-  app.canvas.addEventListener("pointerdown", pointer);
+  app.canvas.addEventListener("pointerdown", onDown);
+  app.canvas.addEventListener("pointermove", onMove);
+  app.canvas.addEventListener("pointerup", onUp);
+  app.canvas.addEventListener("pointercancel", onCancel);
+  app.canvas.addEventListener("wheel", onWheel, { passive: false });
 
-  fitCamera();
   drawFloor();
+  cam = fitRect(VIEWS.yard);
   applyCamera();
   current = capture();
   snapshot();
@@ -883,8 +1084,8 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
     setState(state: MatchState): void {
       receiveState(state);
     },
-    setFocus(arena: ArenaId): void {
-      setFocus(arena, true);
+    setFocus(view: FocusId): void {
+      goTo(view, true);
     },
     setPaused(value: boolean): void {
       paused = value;
@@ -904,6 +1105,7 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
       message = null;
       focus = "yard";
       focusLocked = false;
+      glide = null;
       paused = false;
       speed = 1;
       accumulator = 0;
@@ -911,8 +1113,7 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
       current = capture();
       tickAt = performance.now();
       lastPhase = match.state.phase;
-      fitCamera();
-      drawFloor();
+      cam = fitRect(VIEWS.yard);
       applyCamera();
       snapshot();
     },
@@ -921,7 +1122,11 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
       cancelAnimationFrame(raf);
       observer.disconnect();
       window.removeEventListener("resize", resize);
-      app.canvas.removeEventListener("pointerdown", pointer);
+      app.canvas.removeEventListener("pointerdown", onDown);
+      app.canvas.removeEventListener("pointermove", onMove);
+      app.canvas.removeEventListener("pointerup", onUp);
+      app.canvas.removeEventListener("pointercancel", onCancel);
+      app.canvas.removeEventListener("wheel", onWheel);
       app.destroy(true);
     },
   };
