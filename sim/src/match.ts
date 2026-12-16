@@ -780,7 +780,11 @@ function updateCreeps(match: Match, holding: boolean): void {
     if (creep.hp <= 0) continue;
     creep.cooldownMs = Math.max(0, creep.cooldownMs - TICK_MS);
     const yard = rules.yards[creep.lane];
-    const target = nearestEnemy(match, creep);
+    let target = nearestEnemy(match, creep);
+    if (!target) {
+      const helped = joined.get(creep.id);
+      if (helped !== undefined) target = enemyById(match, creep, helped);
+    }
     if (target) {
       creep.targetId = target.id;
       if (canHit(creep.x, creep.y, creep.range, target.x, target.y, target.collision)) {
@@ -1213,18 +1217,17 @@ function warpCreep(match: Match, creep: CreepState): void {
 function maybeWarpFighters(match: Match): void {
   const { state, rules } = match;
   if (state.tick % 6 !== 0) return;
+  // Hold the field while any living creep of this seat is still in the yard
+  // warp zone. Once that lane is down the corridor or on the king, go defend.
   let index = 0;
   for (const tower of state.towers) {
     if (!tower.fighting || tower.hp <= 0 || tower.arena !== "yard") continue;
     const lane = tower.owner;
-    const yardCreeps = state.creeps.some(
-      (creep) => creep.hp > 0 && creep.arena === "yard" && creep.lane === lane,
+    const livingLane = state.creeps.filter(
+      (creep) => creep.hp > 0 && creep.lane === lane,
     );
-    if (yardCreeps) continue;
-    const kingCreeps = state.creeps.some(
-      (creep) => creep.hp > 0 && creep.arena === "king" && creep.lane === lane,
-    );
-    if (!kingCreeps) continue;
+    if (livingLane.length === 0) continue;
+    if (livingLane.some((creep) => insideRect(creep, rules.field.warpZone))) continue;
     const offset = ringOffset(index + 1, 22);
     index += 1;
     const fromX = tower.x;

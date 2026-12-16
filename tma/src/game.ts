@@ -29,6 +29,9 @@ import {
   type TowerState,
 } from "@legion/sim";
 
+/** Camera presets from the corridor camera step. */
+export type FocusId = "yard" | "corridor" | "king" | "map";
+
 const TOWER_TINTS: Record<string, number> = Object.fromEntries(
   mech.towers.map((tower, index) => [
     tower.fighterId,
@@ -137,7 +140,7 @@ export interface GameHandle {
   command(command: Command): void;
   setState(state: MatchState): void;
   setSeat(seat: number): void;
-  setFocus(arena: ArenaId): void;
+  setFocus(view: FocusId): void;
   setPaused(paused: boolean): void;
   setSpeed(speed: number): void;
   restart(): void;
@@ -395,11 +398,12 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
     const key = match.state.towers.map((tower) => tower.id).join(",");
     if (key === routeKey && route.length > 0) return route;
     routeKey = key;
-    const { yard, yardFlows } = match.rules;
+    const yard = match.rules.yards[mySeat] ?? match.rules.yard;
+    const flows = match.rules.yardFlows[mySeat] ?? match.rules.yardFlows[0];
     const raw: { x: number; y: number }[] = [{ x: field.spawn.x, y: field.spawn.y }];
     const trace = (
       start: { x: number; y: number },
-      flow: typeof yardFlows.mid,
+      flow: (typeof flows)["mid"],
       stop: { x: number; y: number },
     ): { x: number; y: number } => {
       let x = start.x;
@@ -415,8 +419,8 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
       return { x, y };
     };
     const [mid, end] = field.yardPath;
-    const reached = trace(field.spawn, yardFlows.mid, mid);
-    if (end) trace(reached, yardFlows.gate, end);
+    const reached = trace(field.spawn, flows.mid, mid);
+    if (end) trace(reached, flows.gate, end);
 
     const smooth: { x: number; y: number }[] = [raw[0]];
     let anchor = 0;
@@ -1112,8 +1116,8 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
       mySeat = seat === 1 ? 1 : 0;
       snapshot();
     },
-    setFocus(arena: ArenaId): void {
-      setFocus(arena, true);
+    setFocus(view: FocusId): void {
+      goTo(view, true);
     },
     setPaused(value: boolean): void {
       paused = value;
