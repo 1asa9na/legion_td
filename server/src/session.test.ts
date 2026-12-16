@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mech } from "@legion/content";
+import { mech, field } from "@legion/content";
 import { readIntent } from "./intent.js";
 import { MatchSession } from "./session.js";
 
@@ -9,7 +9,7 @@ const peewee = mech.towers.find((tower) => tower.name === "Peewee");
 test("build and sell wait for the tick, and a copy of the snapshot stays still", () => {
   assert.ok(peewee);
   const session = new MatchSession({ openingPrepareMs: 60_000, startingGold: 100 });
-  const build = readIntent({ type: "build", fighterId: peewee.fighterId, col: 10, row: 30 });
+  const build = readIntent({ type: "build", fighterId: peewee.fighterId, col: 10, row: (2272 - field.arenas.yard.originY) / field.cell + 30 });
   assert.equal(build.kind, "queue");
   if (build.kind !== "queue") return;
   session.push(build.command);

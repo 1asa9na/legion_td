@@ -15,7 +15,9 @@ import { SIM_TICK_HZ } from "./clock.js";
 import { isBlocked } from "./grid.js";
 import { createMatch, step, type Match, type MatchOptions } from "./match.js";
 
-const TOWER = { col: 10, row: 30 };
+// Rows below were written against the yard's old bottom edge (y 2272); the yard now runs down the corridor.
+const ROW0 = (2272 - field.arenas.yard.originY) / field.cell;
+const TOWER = { col: 10, row: ROW0 + 30 };
 
 function waveOf(count: number): Wave {
   return { ...waves[0], count };
@@ -121,7 +123,7 @@ test("a fresh Doomsday Machine refunds the whole sell-list value", () => {
   assert.ok(neotank && doomsday);
   const match = createMatch({ startingGold: 1_000 });
   const [built] = step(match, [
-    { type: "build", fighterId: neotank.fighterId, col: 8, row: 20 },
+    { type: "build", fighterId: neotank.fighterId, col: 8, row: ROW0 + 20 },
   ]);
   step(match, [{ type: "upgrade", id: built.id ?? 0, fighterId: doomsday.fighterId }]);
   step(match, [{ type: "sell", id: built.id ?? 0 }]);
@@ -147,15 +149,15 @@ test("illegal build commands leave the field unchanged", () => {
   const [unknown] = step(match, [{ type: "build", fighterId: "nope", ...TOWER }]);
   assert.equal(unknown.reason, "unknown");
   const [outside] = step(match, [
-    { type: "build", fighterId: peewee.fighterId, col: -1, row: 3 },
+    { type: "build", fighterId: peewee.fighterId, col: -1, row: ROW0 + 3 },
   ]);
   assert.equal(outside.reason, "cell");
   const [wall] = step(match, [
-    { type: "build", fighterId: peewee.fighterId, col: 0, row: 3 },
+    { type: "build", fighterId: peewee.fighterId, col: 0, row: ROW0 + 3 },
   ]);
   assert.equal(wall.reason, "cell");
   const [gate] = step(match, [
-    { type: "build", fighterId: peewee.fighterId, col: 36, row: 4 },
+    { type: "build", fighterId: peewee.fighterId, col: 36, row: ROW0 + 4 },
   ]);
   assert.equal(gate.reason, "cell");
   const [built] = step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
@@ -196,13 +198,87 @@ test("a fighter is held until it acquires a creep, then it walks out", () => {
   assert.ok(Math.hypot(tower.x - tower.homeX, tower.y - tower.homeY) > 0);
 });
 
+/** Two Peewee fighters, the second `gapCols` and `gapRows` cells from the first, and one creep north of the first. */
+function aggroSetup(gapCols: number, gapRows: number, assistRadius?: number) {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const match = started({ waves: [waveOf(1)], startingGold: 1_000, assistRadius });
+  step(match, [
+    { type: "build", fighterId: peewee.fighterId, ...TOWER },
+    { type: "build", fighterId: peewee.fighterId, col: TOWER.col + gapCols, row: TOWER.row + gapRows },
+  ]);
+  const [near, far] = [...match.state.towers].sort((a, b) => a.id - b.id);
+  const creep = match.state.creeps[0];
+  assert.ok(near && far && creep);
+  // Inside the first fighter's acquire range, straight north of it.
+  creep.x = near.x;
+  creep.y = near.y + peewee.stats.acquire - 20;
+  match.state.creeps = [creep];
+  return { match, near, far, creep, acquire: peewee.stats.acquire };
+}
+
+test("an idle fighter joins a neighbour that acquired a target, even beyond its own acquire range", () => {
+  const { match, near, far, creep, acquire } = aggroSetup(9, 0);
+  const apart = Math.hypot(far.x - creep.x, far.y - creep.y);
+  assert.ok(apart > acquire, "setup: the far fighter must not see the creep by itself");
+  assert.ok(Math.hypot(far.x - near.x, far.y - near.y) <= 600, "setup: inside the assist radius");
+
+  step(match);
+  assert.equal(near.targetId, creep.id);
+  assert.equal(far.targetId, creep.id, "the neighbour joined the fight");
+  assert.equal(far.active, true, "and was released from its hold");
+  assert.notEqual(far.order, "held");
+});
+
+test("a fighter beyond the assist radius stays held", () => {
+  const { match, far } = aggroSetup(0, -20);
+  step(match);
+  assert.equal(far.targetId, null);
+  assert.equal(far.active, false);
+  assert.equal(far.order, "held");
+});
+
+test("assistRadius 0 turns group aggro off", () => {
+  const { match, near, far, creep } = aggroSetup(9, 0, 0);
+  step(match);
+  assert.equal(near.targetId, creep.id);
+  assert.equal(far.targetId, null);
+  assert.equal(far.order, "held");
+});
+
+test("an idle creep joins a neighbour that acquired a fighter", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const run = (assistRadius?: number) => {
+    const match = started({ waves: [waveOf(2)], startingGold: 1_000, assistRadius });
+    step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
+    const [tower] = match.state.towers;
+    const [first, second] = match.state.creeps;
+    assert.ok(tower && first && second);
+    first.x = tower.x;
+    first.y = tower.y + first.acquire - 20;
+    // Close to the first creep, but outside its own acquire range of the fighter.
+    second.x = first.x;
+    second.y = first.y + 300;
+    step(match);
+    return { tower, first, second };
+  };
+  const joined = run();
+  assert.equal(joined.first.targetId, joined.tower.id);
+  assert.equal(joined.second.targetId, joined.tower.id, "the trailing creep joined");
+  assert.equal(joined.second.order, "chase");
+
+  const alone = run(0);
+  assert.equal(alone.second.targetId, null);
+});
+
 test("a tower on the mid waypoint cannot stall the wave", () => {
   const peewee = mech.towers.find((tower) => tower.name === "Peewee");
   assert.ok(peewee);
   const match = started({ waves: [waveOf(1)], startingGold: 100 });
   // The first yard waypoint is the center of cell (12, 8). Cover it.
   const [built] = step(match, [
-    { type: "build", fighterId: peewee.fighterId, col: 12, row: 8 },
+    { type: "build", fighterId: peewee.fighterId, col: 12, row: ROW0 + 8 },
   ]);
   assert.equal(built.ok, true);
   finish(match, 20_000);
@@ -245,26 +321,65 @@ test("a full wave pays no bounty, and the king survives it", () => {
   assert.ok(match.state.kingHp > 0);
 });
 
-test("a creep that passes the gate warps to the king and stops paying bounty", () => {
+test("a creep walks the corridor to the king's platform and stops paying bounty", () => {
   const match = started({ waves: [waveOf(2)], startingGold: 0 });
   step(match);
-  const [warped, other] = match.state.creeps;
-  assert.ok(warped && other);
+  const [walker, other] = match.state.creeps;
+  assert.ok(walker && other);
   match.state.holdMs = 0;
-  warped.x = -4_300;
-  warped.y = 2_816;
-  warped.waypoint = 1;
-  for (let i = 0; i < 100 && warped.arena === "yard"; i += 1) step(match);
-  assert.equal(warped.arena, "king");
-  assert.equal(warped.leaked, true);
+  // Just past the mid band, at the top of the corridor.
+  walker.x = -3_520;
+  walker.y = 2_816;
+  walker.waypoint = 1;
+  let lowest = walker.y;
+  for (let i = 0; i < 2_000 && walker.arena === "yard"; i += 1) {
+    step(match);
+    lowest = Math.min(lowest, walker.y);
+  }
+  assert.equal(walker.arena, "king");
+  assert.ok(lowest < 0, "the creep walked down the corridor instead of jumping");
+  assert.equal(walker.leaked, true);
   assert.ok(
-    match.state.events.some((event) => event.kind === "warp" && event.unit === "creep"),
+    !match.state.events.some((event) => event.kind === "warp" && event.unit === "creep"),
+    "no teleport",
   );
 
   const gold = match.state.gold;
-  warped.hp = 0;
+  walker.hp = 0;
   step(match);
   assert.equal(match.state.gold, gold);
+});
+
+test("a lone creep walks from the spawn to the king with no towers", () => {
+  const match = started({ waves: [waveOf(1)], startingGold: 0 });
+  step(match);
+  const creep = match.state.creeps[0];
+  assert.ok(creep);
+  let ticks = 0;
+  while (creep.arena === "yard" && ticks < 4_000) {
+    step(match);
+    ticks += 1;
+  }
+  assert.equal(creep.arena, "king");
+  assert.ok(ticks > 200, "the corridor takes real time to walk");
+});
+
+test("fighters warp to the king once the wave is down the corridor", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const match = started({ waves: [waveOf(2)], startingGold: 100 });
+  step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
+  const tower = match.state.towers[0];
+  const walker = match.state.creeps[0];
+  assert.ok(tower && walker);
+  match.state.creeps = [walker];
+  walker.x = -3_520;
+  walker.y = 500;
+  walker.waypoint = 1;
+  match.state.tick = 6;
+  step(match);
+  assert.equal(tower.arena, "king");
+  assert.equal(tower.order, "defend");
 });
 
 test("fighters warp to the king once the yard is empty", () => {

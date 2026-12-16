@@ -21,6 +21,7 @@ import { TICK_MS } from "./clock.js";
 import {
   blockFootprint,
   buildFlowField,
+  cellCenter,
   canPlace,
   circleOpen,
   clearBlocked,
@@ -58,6 +59,14 @@ export type Outcome = "playing" | "defeated" | "cleared";
 export type ArenaId = "yard" | "king";
 export type FighterOrder = "held" | "advance" | "chase" | "attack" | "defend" | "dead";
 export type CreepOrder = "advance" | "chase" | "attack" | "king";
+
+/**
+ * How far an idle unit hears an ally that has acquired a target, centre to centre.
+ * ASSUMPTION: the map has no trigger for this (see docs/AGGRO.md); it is Warcraft III's
+ * own "call for help" and the engine radius is not in the map files. Calibrate it
+ * against the original, then change this one number.
+ */
+export const DEFAULT_ASSIST_RADIUS = 600;
 
 /** Id 0 belongs to the king, so creeps can target it with the same field. */
 export const KING_ID = 0;
@@ -240,6 +249,8 @@ export interface MatchOptions {
   startingLumber?: number;
   openingPrepareMs?: number;
   footprint?: number;
+  /** Overrides DEFAULT_ASSIST_RADIUS. Zero turns group aggro off. */
+  assistRadius?: number;
 }
 
 interface YardFlows {
@@ -257,6 +268,7 @@ interface MatchRules {
   king: King;
   field: FieldData;
   footprint: number;
+  assistRadius: number;
   openingPrepareMs: number;
   firstPrepare: boolean;
   /** Alias of `yards[0]` for solo helpers such as `canBuildAt`. */
@@ -309,6 +321,7 @@ export function createMatch(options: MatchOptions = {}): Match {
       king,
       field: fieldData,
       footprint: options.footprint ?? fieldData.footprint,
+      assistRadius: options.assistRadius ?? DEFAULT_ASSIST_RADIUS,
       openingPrepareMs: options.openingPrepareMs ?? OPENING_PREPARE_MS,
       firstPrepare: true,
       yard: yards[0],
@@ -606,6 +619,41 @@ function ringOffset(index: number, scale: number): Point {
   return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
 }
 
+/**
+ * Group aggro. A unit with no target of its own joins the nearest ally that did
+ * acquire one, if that ally is within `radius` in the same arena, and takes the
+ * ally's target. One hop only: a unit that joined does not call others in the same
+ * tick, but next tick it has a target of its own and is a source like any other.
+ * Returns helper id -> target id. Deterministic: nearest source wins, ties go to
+ * the lower id.
+ */
+function assistTargets(
+  units: readonly { id: number; x: number; y: number; arena: ArenaId }[],
+  own: ReadonlyMap<number, number>,
+  radius: number,
+): Map<number, number> {
+  const joined = new Map<number, number>();
+  if (radius <= 0 || own.size === 0) return joined;
+  for (const unit of units) {
+    if (own.has(unit.id)) continue;
+    let sourceId = -1;
+    let bestDistance = radius * radius;
+    for (const source of units) {
+      if (!own.has(source.id) || source.arena !== unit.arena) continue;
+      const dx = unit.x - source.x;
+      const dy = unit.y - source.y;
+      const distance = dx * dx + dy * dy;
+      if (distance < bestDistance || (distance === bestDistance && (sourceId === -1 || source.id < sourceId))) {
+        sourceId = source.id;
+        bestDistance = distance;
+      }
+    }
+    const target = sourceId === -1 ? undefined : own.get(sourceId);
+    if (target !== undefined) joined.set(unit.id, target);
+  }
+  return joined;
+}
+
 function towerDefinition(match: Match, tower: TowerState): Tower | undefined {
   return match.rules.towerById.get(tower.fighterId);
 }
@@ -613,6 +661,17 @@ function towerDefinition(match: Match, tower: TowerState): Tower | undefined {
 function updateFighters(match: Match): void {
   const { state, rules } = match;
   const towers = [...state.towers].sort((a, b) => a.id - b.id);
+
+  // Who has a target of their own at the start of the tick, and who joins them.
+  const awake = towers.filter((tower) => tower.fighting && tower.hp > 0);
+  const own = new Map<number, number>();
+  for (const tower of awake) {
+    const definition = towerDefinition(match, tower);
+    const target = definition ? nearestCreep(match, tower, definition.stats.acquire) : undefined;
+    if (target) own.set(tower.id, target.id);
+  }
+  const joined = assistTargets(awake, own, rules.assistRadius);
+
   for (const tower of towers) {
     if (!tower.fighting || tower.hp <= 0) continue;
     const definition = towerDefinition(match, tower);
@@ -621,7 +680,13 @@ function updateFighters(match: Match): void {
     const grid = tower.arena === "king" ? rules.kingGrid : rules.yards[tower.owner];
     tower.cooldownMs = Math.max(0, tower.cooldownMs - TICK_MS);
 
-    const target = nearestCreep(match, tower, stats.acquire);
+    let target = nearestCreep(match, tower, stats.acquire);
+    if (!target) {
+      // An ally nearby has a target: join it, even if it is beyond our own acquire range.
+      const helped = joined.get(tower.id);
+      const creep = helped === undefined ? undefined : state.creeps.find((item) => item.id === helped);
+      if (creep && creep.hp > 0 && creep.arena === tower.arena) target = creep;
+    }
     if (!tower.active) {
       if (!target) {
         tower.order = "held";
@@ -702,6 +767,15 @@ function creepFlow(match: Match, creep: CreepState): FlowField {
 function updateCreeps(match: Match, holding: boolean): void {
   const { state, rules } = match;
   const creeps = [...state.creeps].sort((a, b) => a.id - b.id);
+
+  const living = creeps.filter((creep) => creep.hp > 0);
+  const own = new Map<number, number>();
+  for (const creep of living) {
+    const target = nearestEnemy(match, creep);
+    if (target) own.set(creep.id, target.id);
+  }
+  const joined = assistTargets(living, own, rules.assistRadius);
+
   for (const creep of creeps) {
     if (creep.hp <= 0) continue;
     creep.cooldownMs = Math.max(0, creep.cooldownMs - TICK_MS);
@@ -740,13 +814,20 @@ function updateCreeps(match: Match, holding: boolean): void {
 
     creep.order = "advance";
     const path = rules.field.yardPath;
-    const index = Math.min(creep.waypoint, path.length - 1);
-    const goal = path[index];
+    const last = path.length - 1;
+    const goal = path[Math.min(creep.waypoint, last)];
     const distance = Math.hypot(goal.x - creep.x, goal.y - creep.y);
     // One and a half cells: the open cell nearest a tower-covered waypoint can
     // be a diagonal step away.
-    if (distance < 96 && creep.waypoint < path.length - 1) creep.waypoint += 1;
-    const next = path[Math.min(creep.waypoint, path.length - 1)];
+    if (distance < 96) {
+      if (creep.waypoint < last) {
+        creep.waypoint += 1;
+      } else {
+        enterKing(match, creep);
+        continue;
+      }
+    }
+    const next = path[Math.min(creep.waypoint, last)];
     const flow = creepFlow(match, creep);
     const direction = flowAt(yard, flow, creep.x, creep.y);
     if (!direction && !insideRect(creep, rules.field.gate)) {
@@ -758,6 +839,20 @@ function updateCreeps(match: Match, holding: boolean): void {
     moveUnit(yard, creep, next.x, next.y, creep.moveSpeed, true, flow);
     if (insideRect(creep, rules.field.gate)) warpCreep(match, creep);
   }
+}
+
+/** A wave of more than one creep stops paying bounty once it passes the map's no-bounty line. */
+function markLeaked(match: Match, creep: CreepState): void {
+  if (match.rules.waves[match.state.waveIndex].count !== 1) creep.leaked = true;
+}
+
+/** The corridor ends where the king's platform begins: the creep just walks on, no teleport. */
+function enterKing(match: Match, creep: CreepState): void {
+  creep.arena = "king";
+  creep.waypoint = 0;
+  creep.targetId = null;
+  creep.order = "king";
+  markLeaked(match, creep);
 }
 
 interface TargetRef {
@@ -787,6 +882,20 @@ function nearestCreep(match: Match, tower: TowerState, acquire: number): CreepSt
     }
   }
   return best;
+}
+
+/** A fighter or the king by id, if a creep in this arena may still fight it. */
+function enemyById(match: Match, creep: CreepState, id: number): TargetRef | undefined {
+  if (id === KING_ID) {
+    if (creep.arena !== "king") return undefined;
+    const { king } = match.rules.field;
+    return { id: KING_ID, x: king.x, y: king.y, collision: match.rules.king.stats.collision, kind: "king" };
+  }
+  const tower = match.state.towers.find((item) => item.id === id);
+  if (!tower || !tower.fighting || tower.hp <= 0 || tower.arena !== creep.arena) return undefined;
+  const definition = towerDefinition(match, tower);
+  if (!definition) return undefined;
+  return { id: tower.id, x: tower.x, y: tower.y, collision: definition.collision, kind: "tower" };
 }
 
 function nearestEnemy(match: Match, creep: CreepState): TargetRef | undefined {
@@ -944,9 +1053,13 @@ function moveUnit(
   if (flow && !lineOpen(grid, unit.x, unit.y, targetX, targetY, radius, useBlocked)) {
     const step = flowAt(grid, flow, unit.x, unit.y);
     if (step) {
-      const length = Math.hypot(step.x, step.y) || 1;
-      dirX = step.x / length;
-      dirY = step.y / length;
+      // Aim at the middle of the next cell, not along the bare direction: a unit
+      // that rides the edge of a row would otherwise press into a wall corner.
+      const here = worldToCell(grid, unit.x, unit.y);
+      const aim = cellCenter(grid, here.col + step.x, here.row + step.y);
+      const length = Math.hypot(aim.x - unit.x, aim.y - unit.y) || 1;
+      dirX = (aim.x - unit.x) / length;
+      dirY = (aim.y - unit.y) / length;
     }
   }
   const step = Math.min(speed * (TICK_MS / 1000), distance);
