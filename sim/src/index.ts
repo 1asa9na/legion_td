@@ -19,7 +19,9 @@ export {
 export type { Cell, FlowField, Grid } from "./grid.js";
 export {
   DEFAULT_KING_HP,
+  DEFAULT_SEATS,
   DEFAULT_STARTING_GOLD,
+  DEFAULT_STARTING_LUMBER,
   KING_ID,
   OPENING_PREPARE_MS,
   SPAWN_HOLD_MS,
@@ -44,5 +46,7 @@ export type {
   MatchState,
   Outcome,
   Phase,
+  PlayerId,
+  PlayerState,
   TowerState,
 } from "./match.js";

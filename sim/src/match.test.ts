@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { creeps, field, king, mech, waves, type Wave } from "@legion/content";
+import {
+  creeps,
+  field,
+  king,
+  kingUpgradeById,
+  mech,
+  sendById,
+  STARTING_LUMBER,
+  waves,
+  type Wave,
+} from "@legion/content";
 import { SIM_TICK_HZ } from "./clock.js";
+import { isBlocked } from "./grid.js";
 import { createMatch, step, type Match, type MatchOptions } from "./match.js";
 
 // Rows below were written against the yard's old bottom edge (y 2272); the yard now runs down the corridor.
@@ -129,6 +140,7 @@ test("illegal build commands leave the field unchanged", () => {
   const match = createMatch({ startingGold: 20 });
   const [poor] = step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
   assert.equal(poor.reason, "gold");
+  match.state.players[0].gold = 2_000;
   match.state.gold = 2_000;
   const [notRoot] = step(match, [
     { type: "build", fighterId: veteran.fighterId, ...TOWER },
@@ -495,4 +507,261 @@ test("two identical runs stay identical", () => {
 
 test("a missing creep is rejected before the match starts", () => {
   assert.throws(() => createMatch({ waves: [{ ...waves[0], creepId: "missing" }], creeps: {} }));
+});
+
+test("a match starts with lumber on each seat", () => {
+  const solo = createMatch();
+  assert.equal(solo.state.players.length, 1);
+  assert.equal(solo.state.lumber, STARTING_LUMBER);
+  assert.equal(solo.state.players[0].lumber, STARTING_LUMBER);
+  assert.equal(solo.state.players[0].income, 0);
+  assert.equal(solo.state.players[0].pendingSends.length, 0);
+  assert.equal(solo.rules.yard, solo.rules.yards[0]);
+
+  const duel = createMatch({ seats: 2, startingLumber: 7 });
+  assert.equal(duel.state.players.length, 2);
+  assert.equal(duel.state.players[0].lumber, 7);
+  assert.equal(duel.state.players[1].lumber, 7);
+  assert.equal(duel.state.lumber, 7);
+  assert.notEqual(duel.rules.yards[0], duel.rules.yards[1]);
+  assert.equal(duel.rules.yard, duel.rules.yards[0]);
+});
+
+test("each seat spawns the wave on its own lane", () => {
+  const match = started({ seats: 2, waves: [waveOf(3)], startingGold: 0 });
+  step(match);
+  assert.equal(match.state.creeps.length, 6);
+  assert.equal(match.state.creeps.filter((creep) => creep.lane === 0 && !creep.summoned).length, 3);
+  assert.equal(match.state.creeps.filter((creep) => creep.lane === 1 && !creep.summoned).length, 3);
+});
+
+test("a send spends lumber, raises the sender's income, and spawns on the opponent", () => {
+  const militia = sendById["h04O"];
+  assert.ok(militia);
+  const match = createMatch({
+    seats: 2,
+    waves: [waveOf(2)],
+    startingLumber: militia.lumberCost,
+    openingPrepareMs: 5_000,
+  });
+  const [sent] = step(match, [{ type: "send", summonId: militia.id, player: 0 }]);
+  assert.equal(sent.ok, true);
+  assert.equal(match.state.players[0].lumber, 0);
+  assert.equal(match.state.lumber, 0);
+  assert.equal(match.state.players[0].income, militia.income);
+  assert.equal(match.state.income, militia.income);
+  assert.equal(match.state.players[1].income, 0);
+  assert.deepEqual(match.state.players[1].pendingSends, [militia.id]);
+  assert.equal(match.state.creeps.length, 0);
+
+  step(match, [{ type: "start" }]);
+  const lane0 = match.state.creeps.filter((creep) => creep.lane === 0 && !creep.summoned);
+  const lane1 = match.state.creeps.filter((creep) => creep.lane === 1 && !creep.summoned);
+  const summons = match.state.creeps.filter((creep) => creep.summoned);
+  assert.equal(lane0.length, 2);
+  assert.equal(lane1.length, 2);
+  assert.equal(summons.length, 1);
+  assert.equal(summons[0]?.lane, 1);
+  assert.equal(summons[0]?.creepId, militia.id);
+  assert.equal(summons[0]?.bounty, 0);
+  assert.equal(summons[0]?.hp, militia.stats.hp);
+  assert.equal(match.state.players[1].pendingSends.length, 0);
+
+  const gold0 = match.state.players[0].gold;
+  const gold1 = match.state.players[1].gold;
+  const summon = summons[0];
+  assert.ok(summon);
+  summon.hp = 0;
+  step(match);
+  assert.equal(match.state.players[0].gold, gold0);
+  assert.equal(match.state.players[1].gold, gold1);
+});
+
+test("an east send queues on the west seat and leaves the lumber mirror", () => {
+  const militia = sendById["h04O"];
+  assert.ok(militia);
+  const match = createMatch({ seats: 2, startingLumber: 100 });
+  const [sent] = step(match, [{ type: "send", summonId: militia.id, player: 1 }]);
+  assert.equal(sent.ok, true);
+  assert.equal(match.state.players[1].lumber, 100 - militia.lumberCost);
+  assert.equal(match.state.players[1].income, militia.income);
+  assert.deepEqual(match.state.players[0].pendingSends, [militia.id]);
+  assert.equal(match.state.lumber, 100);
+  assert.equal(match.state.income, 0);
+});
+
+test("send and king upgrade reject a bad seat, id, opponent, or cost", () => {
+  const militia = sendById["h04O"];
+  const upgrade = kingUpgradeById["u008"];
+  assert.ok(militia && upgrade);
+  const solo = createMatch({ startingLumber: militia.lumberCost });
+  const [noOpponent] = step(solo, [{ type: "send", summonId: militia.id }]);
+  assert.equal(noOpponent.reason, "opponent");
+  assert.equal(solo.state.lumber, militia.lumberCost);
+  assert.equal(solo.state.income, 0);
+
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const [badSeat] = step(solo, [
+    { type: "build", fighterId: peewee.fighterId, ...TOWER, player: 1 },
+  ]);
+  assert.equal(badSeat.reason, "seat");
+
+  const duel = createMatch({ seats: 2, startingLumber: militia.lumberCost - 1 });
+  const [unknownSend] = step(duel, [{ type: "send", summonId: "nope", player: 0 }]);
+  assert.equal(unknownSend.reason, "unknown");
+  const [poorSend] = step(duel, [{ type: "send", summonId: militia.id, player: 0 }]);
+  assert.equal(poorSend.reason, "lumber");
+  assert.equal(duel.state.players[0].lumber, militia.lumberCost - 1);
+  assert.equal(duel.state.players[0].income, 0);
+  assert.equal(duel.state.players[1].pendingSends.length, 0);
+
+  const [unknownUpgrade] = step(duel, [{ type: "kingUpgrade", upgradeId: "nope" }]);
+  assert.equal(unknownUpgrade.reason, "unknown");
+  const [poorUpgrade] = step(duel, [{ type: "kingUpgrade", upgradeId: upgrade.id }]);
+  assert.equal(poorUpgrade.reason, "lumber");
+  assert.equal(duel.state.income, 0);
+});
+
+test("a king upgrade spends lumber, tracks its level, and refunds at max", () => {
+  const hp = kingUpgradeById["u008"];
+  const attack = kingUpgradeById["u009"];
+  const regen = kingUpgradeById["u00A"];
+  assert.ok(hp && attack && regen);
+  const match = createMatch({
+    startingLumber: hp.lumberCost + attack.lumberCost + regen.lumberCost + hp.lumberCost,
+  });
+  const kingHp = match.state.kingHp;
+  const damage = match.rules.king.stats.damageMin;
+  const [boughtHp] = step(match, [{ type: "kingUpgrade", upgradeId: hp.id }]);
+  assert.equal(boughtHp.ok, true);
+  assert.equal(match.state.players[0].kingHpLevel, 1);
+  assert.equal(match.state.players[0].kingAttackLevel, 0);
+  assert.equal(match.state.players[0].kingRegenLevel, 0);
+  assert.equal(match.state.income, hp.income);
+  assert.equal(match.state.lumber, attack.lumberCost + regen.lumberCost + hp.lumberCost);
+  assert.equal(match.state.kingHp, kingHp);
+  assert.equal(match.state.kingMaxHp, kingHp);
+  assert.equal(match.rules.king.stats.damageMin, damage);
+
+  const [boughtAttack] = step(match, [{ type: "kingUpgrade", upgradeId: attack.id }]);
+  assert.equal(boughtAttack.ok, true);
+  assert.equal(match.state.players[0].kingAttackLevel, 1);
+  const [boughtRegen] = step(match, [{ type: "kingUpgrade", upgradeId: regen.id }]);
+  assert.equal(boughtRegen.ok, true);
+  assert.equal(match.state.players[0].kingRegenLevel, 1);
+  assert.equal(match.state.income, hp.income + attack.income + regen.income);
+  assert.equal(match.state.kingHp, kingHp);
+
+  match.state.players[0].kingHpLevel = hp.maxLevel;
+  const lumber = match.state.players[0].lumber;
+  const income = match.state.income;
+  const [capped] = step(match, [{ type: "kingUpgrade", upgradeId: hp.id }]);
+  assert.equal(capped.reason, "max");
+  assert.equal(match.state.players[0].kingHpLevel, hp.maxLevel);
+  assert.equal(match.state.players[0].lumber, lumber);
+  assert.equal(match.state.lumber, lumber);
+  assert.equal(match.state.income, income);
+  assert.equal(match.state.kingMaxHp, kingHp);
+});
+
+test("end of round pays each seat the wave gold plus its own income", () => {
+  const militia = sendById["h04O"];
+  const attack = kingUpgradeById["u009"];
+  assert.ok(militia && attack);
+  const match = started({
+    seats: 2,
+    waves: [waveOf(1), waves[1]],
+    startingGold: 0,
+    startingLumber: militia.lumberCost + attack.lumberCost,
+  });
+  const [sent, upgraded] = step(match, [
+    { type: "send", summonId: militia.id, player: 0 },
+    { type: "kingUpgrade", upgradeId: attack.id, player: 1 },
+  ]);
+  assert.equal(sent.ok, true);
+  assert.equal(upgraded.ok, true);
+  assert.equal(match.state.phase, "combat");
+  assert.equal(match.state.income, militia.income);
+  assert.equal(match.state.players[1].income, attack.income);
+  match.state.creeps = [];
+  step(match);
+  assert.equal(match.state.phase, "prepare");
+  assert.equal(match.state.players[0].gold, waves[0].endRoundGold + militia.income);
+  assert.equal(match.state.players[1].gold, waves[0].endRoundGold + attack.income);
+  assert.equal(match.state.gold, match.state.players[0].gold);
+});
+
+test("creep bounty pays the seat whose lane it walked", () => {
+  const match = started({ seats: 2, waves: [waveOf(1)], startingGold: 0 });
+  step(match);
+  const creep = match.state.creeps.find((item) => item.lane === 1);
+  assert.ok(creep);
+  const gold0 = match.state.players[0].gold;
+  const gold1 = match.state.players[1].gold;
+  creep.hp = 0;
+  step(match);
+  assert.equal(match.state.players[1].gold, gold1 + waves[0].bounty);
+  assert.equal(match.state.players[0].gold, gold0);
+  assert.equal(match.state.gold, gold0);
+});
+
+test("each seat spends its own gold and blocks only its own yard", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const match = createMatch({ seats: 2, startingGold: 100 });
+  const [east] = step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER, player: 1 }]);
+  assert.equal(east.ok, true);
+  assert.equal(match.state.towers[0]?.owner, 1);
+  assert.equal(match.state.players[1].gold, 100 - peewee.goldCost);
+  assert.equal(match.state.players[0].gold, 100);
+  assert.equal(match.state.gold, 100);
+  assert.equal(isBlocked(match.rules.yards[1], TOWER.col, TOWER.row), true);
+  assert.equal(isBlocked(match.rules.yards[0], TOWER.col, TOWER.row), false);
+  const [sold] = step(match, [{ type: "sell", id: east.id ?? 0, player: 0 }]);
+  assert.equal(sold.reason, "missing");
+  const [west] = step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER, player: 0 }]);
+  assert.equal(west.ok, true);
+  assert.equal(match.state.players[0].gold, 100 - peewee.goldCost);
+  assert.equal(match.state.gold, 100 - peewee.goldCost);
+  assert.equal(match.state.towers.filter((tower) => tower.owner === 0).length, 1);
+  assert.equal(match.state.towers.filter((tower) => tower.owner === 1).length, 1);
+});
+
+test("a fighter ignores the other lane, and a leaked creep hurts only its own king", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const match = started({ seats: 2, waves: [waveOf(1)], startingGold: 100 });
+  step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER, player: 0 }]);
+  const foe = match.state.creeps.find((creep) => creep.lane === 1);
+  const tower = match.state.towers[0];
+  assert.ok(foe && tower);
+  match.state.creeps = [foe];
+  foe.x = tower.x;
+  foe.y = tower.y + 40;
+  const hp = foe.hp;
+  step(match);
+  assert.equal(foe.hp, hp);
+  assert.equal(tower.order, "held");
+
+  match.state.holdMs = 0;
+  foe.arena = "king";
+  foe.x = field.king.x;
+  foe.y = field.king.y + 100;
+  const westHp = match.state.players[0].kingHp;
+  const eastHp = match.state.players[1].kingHp;
+  step(match);
+  assert.equal(match.state.players[0].kingHp, westHp);
+  assert.ok(match.state.players[1].kingHp < eastHp);
+  assert.equal(match.state.kingHp, westHp);
+});
+
+test("either king's fall defeats the match", () => {
+  const match = started({ seats: 2, waves: [waveOf(1)], startingGold: 0 });
+  step(match);
+  match.state.players[1].kingHp = 0;
+  step(match);
+  assert.equal(match.state.outcome, "defeated");
+  assert.equal(match.state.players[1].kingHp, 0);
+  assert.equal(match.state.kingHp, king.stats.hp);
 });

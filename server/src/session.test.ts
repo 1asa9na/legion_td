@@ -20,6 +20,7 @@ test("build and sell wait for the tick, and a copy of the snapshot stays still",
   assert.equal(session.match.state.gold, 100 - peewee.goldCost);
   assert.equal(session.match.state.phase, "prepare");
   assert.equal(session.match.state.income, 0);
+  assert.equal(session.match.state.lumber, 30);
 
   const picture = session.snapshot();
   picture.gold = 0;
@@ -37,17 +38,35 @@ test("build and sell wait for the tick, and a copy of the snapshot stays still",
   assert.equal(session.match.state.towers.length, 0);
 });
 
-test("race, send, and a broken command answer immediately", () => {
+test("race queues send and kingUpgrade; broken commands answer immediately", () => {
   assert.deepEqual(readIntent({ type: "race", race: "mech" }), { kind: "now", report: { ok: true } });
   assert.deepEqual(readIntent({ type: "race", race: "elemental" }), {
     kind: "now",
     report: { ok: false, reason: "race" },
   });
-  assert.deepEqual(readIntent({ type: "send", creepId: "h002" }), {
-    kind: "now",
-    report: { ok: false, reason: "unsupported" },
-  });
+  const send = readIntent({ type: "send", summonId: "h04O" }, 0);
+  assert.equal(send.kind, "queue");
+  if (send.kind === "queue") {
+    assert.deepEqual(send.command, { type: "send", summonId: "h04O", player: 0 });
+  }
+  const legacySend = readIntent({ type: "send", creepId: "h04O" }, 1);
+  assert.equal(legacySend.kind, "queue");
+  if (legacySend.kind === "queue") {
+    assert.deepEqual(legacySend.command, { type: "send", summonId: "h04O", player: 1 });
+  }
+  const upgrade = readIntent({ type: "kingUpgrade", upgradeId: "u008" }, 0);
+  assert.equal(upgrade.kind, "queue");
   assert.equal(readIntent({ type: "build", fighterId: "h001", col: 1.5, row: 2 }).kind, "now");
   assert.equal(readIntent({ type: "send" }).kind, "now");
   assert.equal(readIntent(null).kind, "now");
+});
+
+test("1v1 session accepts a send onto the opponent seat", () => {
+  const session = new MatchSession({ seats: 2, openingPrepareMs: 60_000, startingGold: 100 });
+  session.push({ type: "send", summonId: "h04O", player: 0 });
+  const [report] = session.tick();
+  assert.equal(report?.ok, true);
+  assert.equal(session.match.state.players[0]?.income, 1);
+  assert.equal(session.match.state.players[0]?.lumber, 10);
+  assert.deepEqual(session.match.state.players[1]?.pendingSends, ["h04O"]);
 });

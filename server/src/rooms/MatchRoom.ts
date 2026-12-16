@@ -1,5 +1,5 @@
 import { ClientState, ErrorCode, Room, ServerError, type AuthContext, type Client } from "colyseus";
-import { TICK_MS, type CommandReport } from "@legion/sim";
+import { TICK_MS, type CommandReport, type PlayerId } from "@legion/sim";
 import { verifyInitData, type TelegramPlayer } from "../initData.js";
 import { readIntent } from "../intent.js";
 import { MatchSession } from "../session.js";
@@ -8,13 +8,19 @@ interface JoinOptions {
   initData?: unknown;
 }
 
+interface SeatClient {
+  client: Client;
+  seat: PlayerId;
+}
+
 /**
- * One player, one match. The browser has no initData, so it cannot reserve a seat.
- * Build, upgrade, and sell run on the next tick. Race is Mech only. Sends are not simulated yet.
+ * 1v1 match: two Telegram seats, shared tick, Mech only.
+ * Seat 0 joins first; seat 1 is the opponent. Commands are stamped with the seat.
  */
 export class MatchRoom extends Room {
-  private session = new MatchSession();
+  private session = new MatchSession({ seats: 2 });
   private waiters: Client[] = [];
+  private seats = new Map<string, PlayerId>();
 
   static override async onAuth(
     _token: string,
@@ -31,9 +37,14 @@ export class MatchRoom extends Room {
   }
 
   override onCreate(): void {
-    this.maxClients = 1;
+    this.maxClients = 2;
     this.onMessage("command", (client, message: unknown) => {
-      const intent = readIntent(message);
+      const seat = this.seats.get(client.sessionId);
+      if (seat === undefined) {
+        client.send("report", { ok: false, reason: "seat" });
+        return;
+      }
+      const intent = readIntent(message, seat);
       if (intent.kind === "now") {
         client.send("report", intent.report);
         return;
@@ -45,7 +56,25 @@ export class MatchRoom extends Room {
   }
 
   override onJoin(client: Client): void {
+    const seat = this.nextSeat();
+    if (seat === undefined) {
+      client.leave();
+      return;
+    }
+    this.seats.set(client.sessionId, seat);
+    client.send("seat", { seat, seats: 2 });
     client.send("state", this.session.snapshot());
+  }
+
+  override onLeave(client: Client): void {
+    this.seats.delete(client.sessionId);
+  }
+
+  private nextSeat(): PlayerId | undefined {
+    const taken = new Set(this.seats.values());
+    if (!taken.has(0)) return 0;
+    if (!taken.has(1)) return 1;
+    return undefined;
   }
 
   private tick(): void {

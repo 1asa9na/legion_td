@@ -8,14 +8,25 @@ export type {
   FieldData,
   WorldMap,
   King,
+  KingUpgrade,
+  KingUpgradeKind,
   Point,
   Rect,
+  SendUnit,
   Tower,
   Wave,
 } from "./types.js";
 export { ARMOR_COLUMN, damageBonus, damageMultiplier } from "./armor.js";
 import { data } from "./data.js";
 import { field } from "./field.js";
+export {
+  KING_UPGRADE_INCOME,
+  STARTING_LUMBER,
+  kingUpgradeById,
+  kingUpgrades,
+  sendById,
+  sends,
+} from "./sends.js";
 
 export { field };
 

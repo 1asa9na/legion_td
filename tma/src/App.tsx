@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { mountGame, ROOT_TOWER_LIST, type GameHandle, type Snapshot } from "./game";
+import {
+  KING_UPGRADE_LIST,
+  mountGame,
+  ROOT_TOWER_LIST,
+  SEND_LIST,
+  type GameHandle,
+  type Snapshot,
+} from "./game";
 import type { MatchState } from "@legion/sim";
 import { joinMatch, type MatchConnection } from "./room";
 import { bootTelegram, type ShellStatus } from "./telegram";
@@ -60,11 +67,19 @@ export function App() {
       stateRef.current = state;
       handleRef.current?.setState(state);
     });
+    connection.onSeat((seat) => {
+      if (matchRef.current !== connection) return;
+      handleRef.current?.setSeat(seat);
+    });
     connection.onReport((report) => {
       if (matchRef.current !== connection) return;
       const failures: Record<string, string> = {
         auth: "Нужен вход через Telegram",
         gold: "Не хватает золота",
+        lumber: "Не хватает дерева",
+        opponent: "Нужен соперник",
+        max: "Улучшение на максимуме",
+        seat: "Нет места",
         occupied: "Клетка занята",
         unknown: "Неизвестная башня",
         root: "Сначала нужна базовая башня",
@@ -200,6 +215,9 @@ export function App() {
               <span className="coin" aria-hidden="true" />
               <b>{snapshot.gold}</b>
               <em>+{snapshot.income}/волна</em>
+              <b className="lumber">{snapshot.lumber}</b>
+              <em>дерево</em>
+              {snapshot.seats > 1 && <em>слот {snapshot.seat + 1}</em>}
             </div>
             <div className="wave-chip">
               <b>
@@ -327,6 +345,48 @@ export function App() {
                     ? "Новая башня вступит в бой со следующей волны"
                     : "Выбери башню и тапни клетку"}
               </p>
+            )}
+
+            {!selected && snapshot.seats > 1 && (
+              <section className="palette send-palette">
+                <p className="hint">
+                  Сенд · входящие {snapshot.pendingIncoming}
+                </p>
+                {SEND_LIST.filter((unit) => unit.seller === "barracks").map((unit) => (
+                  <button
+                    key={unit.id}
+                    type="button"
+                    className={`chip ${snapshot.lumber < unit.lumberCost ? "poor" : ""}`}
+                    onClick={() => game?.command({ type: "send", summonId: unit.id })}
+                  >
+                    <span className="chip-name">{unit.name}</span>
+                    <span className="chip-cost">{unit.lumberCost}д · +{unit.income}</span>
+                  </button>
+                ))}
+                {SEND_LIST.filter((unit) => unit.seller === "advanced").map((unit) => (
+                  <button
+                    key={unit.id}
+                    type="button"
+                    className={`chip ${snapshot.lumber < unit.lumberCost ? "poor" : ""}`}
+                    onClick={() => game?.command({ type: "send", summonId: unit.id })}
+                  >
+                    <span className="chip-name">{unit.name}</span>
+                    <span className="chip-cost">{unit.lumberCost}д · +{unit.income}</span>
+                  </button>
+                ))}
+                <p className="hint">Король · HP {snapshot.kingHpLevel} · урон {snapshot.kingAttackLevel} · реген {snapshot.kingRegenLevel}</p>
+                {KING_UPGRADE_LIST.map((upgrade) => (
+                  <button
+                    key={upgrade.id}
+                    type="button"
+                    className={`chip ${snapshot.lumber < upgrade.lumberCost ? "poor" : ""}`}
+                    onClick={() => game?.command({ type: "kingUpgrade", upgradeId: upgrade.id })}
+                  >
+                    <span className="chip-name">{upgrade.name}</span>
+                    <span className="chip-cost">{upgrade.lumberCost}д · +{upgrade.income}</span>
+                  </button>
+                ))}
+              </section>
             )}
 
             {refusal && <p className="command-error">{refusal}</p>}

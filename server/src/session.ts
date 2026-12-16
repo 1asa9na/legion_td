@@ -8,7 +8,7 @@ import {
   type MatchState,
 } from "@legion/sim";
 
-/** One solo match. Commands wait for the next 100 ms tick, then `step` applies them. */
+/** One match (solo or 1v1). Commands wait for the next 100 ms tick, then `step` applies them. */
 export class MatchSession {
   readonly match: Match;
   private queued: Command[] = [];

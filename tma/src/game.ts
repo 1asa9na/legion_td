@@ -3,7 +3,9 @@ import { clampToMap, fitBox, zoomAbout, type Camera } from "./camera";
 import {
   creeps as catalogCreeps,
   field,
+  kingUpgrades,
   mech,
+  sends,
   waves as catalogWaves,
   type AttackType,
   type Rect,
@@ -27,6 +29,9 @@ import {
   type TowerState,
 } from "@legion/sim";
 
+/** Camera presets from the corridor camera step. */
+export type FocusId = "yard" | "corridor" | "king" | "map";
+
 const TOWER_TINTS: Record<string, number> = Object.fromEntries(
   mech.towers.map((tower, index) => [
     tower.fighterId,
@@ -41,6 +46,10 @@ const SIDE_INSET = 8;
 const FAILURE_TEXT: Record<string, string> = {
   ended: "Матч уже окончен",
   gold: "Не хватает золота",
+  lumber: "Не хватает дерева",
+  opponent: "Нужен соперник",
+  max: "Улучшение на максимуме",
+  seat: "Нет места",
   occupied: "Клетка занята",
   unknown: "Неизвестная башня",
   root: "Сначала нужна базовая башня",
@@ -88,7 +97,14 @@ interface SnapshotTower {
 
 export interface Snapshot {
   gold: number;
+  lumber: number;
   income: number;
+  seat: number;
+  seats: number;
+  pendingIncoming: number;
+  kingHpLevel: number;
+  kingAttackLevel: number;
+  kingRegenLevel: number;
   waveLevel: number;
   waveIndex: number;
   totalWaves: number;
@@ -116,13 +132,14 @@ export interface Snapshot {
   gate: { x: number; y: number };
 }
 
-/** Camera presets. Panning or zooming by hand leaves them, and the focus reads "free". */
-export type FocusId = "yard" | "corridor" | "king" | "map";
+export const SEND_LIST = sends;
+export const KING_UPGRADE_LIST = kingUpgrades;
 
 export interface GameHandle {
   selectTower(fighterId: string | null): void;
   command(command: Command): void;
   setState(state: MatchState): void;
+  setSeat(seat: number): void;
   setFocus(view: FocusId): void;
   setPaused(paused: boolean): void;
   setSpeed(speed: number): void;
@@ -186,6 +203,7 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
   let glide: Camera | null = null;
   let paused = false;
   let speed = 1;
+  let mySeat = 0;
   let placing: string | null = null;
   let selectedTowerId: number | null = null;
   let previous = new Map<number, UnitPosition>();
@@ -380,11 +398,12 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
     const key = match.state.towers.map((tower) => tower.id).join(",");
     if (key === routeKey && route.length > 0) return route;
     routeKey = key;
-    const { yard, yardFlows } = match.rules;
+    const yard = match.rules.yards[mySeat] ?? match.rules.yard;
+    const flows = match.rules.yardFlows[mySeat] ?? match.rules.yardFlows[0];
     const raw: { x: number; y: number }[] = [{ x: field.spawn.x, y: field.spawn.y }];
     const trace = (
       start: { x: number; y: number },
-      flow: typeof yardFlows.mid,
+      flow: (typeof flows)["mid"],
       stop: { x: number; y: number },
     ): { x: number; y: number } => {
       let x = start.x;
@@ -400,8 +419,8 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
       return { x, y };
     };
     const [mid, end] = field.yardPath;
-    const reached = trace(field.spawn, yardFlows.mid, mid);
-    if (end) trace(reached, yardFlows.gate, end);
+    const reached = trace(field.spawn, flows.mid, mid);
+    if (end) trace(reached, flows.gate, end);
 
     const smooth: { x: number; y: number }[] = [raw[0]];
     let anchor = 0;
@@ -648,19 +667,28 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
         : null;
     if (selectedTowerId !== null && !selected) selectedTowerId = null;
 
+    const seatIndex = Math.min(Math.max(0, mySeat), Math.max(0, state.players.length - 1));
+    const me = state.players[seatIndex] ?? state.players[0];
     options.onSnapshot({
-      gold: Math.floor(state.gold),
-      income: state.income,
+      gold: Math.floor(me?.gold ?? state.gold),
+      lumber: Math.floor(me?.lumber ?? state.lumber ?? 0),
+      income: me?.income ?? state.income,
+      seat: seatIndex,
+      seats: state.players.length,
+      pendingIncoming: me?.pendingSends.length ?? 0,
+      kingHpLevel: me?.kingHpLevel ?? 0,
+      kingAttackLevel: me?.kingAttackLevel ?? 0,
+      kingRegenLevel: me?.kingRegenLevel ?? 0,
       waveLevel: state.waveLevel,
       waveIndex: state.waveIndex,
       totalWaves: match.rules.waves.length,
       prepareMs: state.prepareMs,
       phase: state.phase,
       outcome: state.outcome,
-      kingHp: Math.max(0, Math.round(state.kingHp)),
-      kingMaxHp: state.kingMaxHp,
-      towerCount: state.towers.length,
-      creepCount: state.creeps.length,
+      kingHp: Math.max(0, Math.round(me?.kingHp ?? state.kingHp)),
+      kingMaxHp: me?.kingMaxHp ?? state.kingMaxHp,
+      towerCount: state.towers.filter((tower) => tower.owner === seatIndex).length,
+      creepCount: state.creeps.filter((creep) => creep.lane === seatIndex).length,
       focus,
       paused,
       speed,
@@ -1083,6 +1111,10 @@ export async function mountGame(host: HTMLElement, options: MountOptions): Promi
     },
     setState(state: MatchState): void {
       receiveState(state);
+    },
+    setSeat(seat: number): void {
+      mySeat = seat === 1 ? 1 : 0;
+      snapshot();
     },
     setFocus(view: FocusId): void {
       goTo(view, true);

@@ -25,7 +25,7 @@ function freshInitData(id: number): string {
   });
 }
 
-test("the match room rejects a browser and plays one signed player", async (t) => {
+test("the match room rejects a browser and plays two signed players in one 1v1", async (t) => {
   const previous = process.env.BOT_TOKEN;
   process.env.BOT_TOKEN = BOT_TOKEN;
   const { httpServer, gameServer } = createGameServer(false);
@@ -72,7 +72,13 @@ test("the match room rejects a browser and plays one signed player", async (t) =
   assert.equal(opened.phase, "prepare");
   assert.equal(opened.income, 0);
   assert.equal(opened.gold, 100);
+  assert.equal(opened.lumber, 30);
+  assert.equal(opened.players.length, 2);
   assert.equal(opened.towers.length, 0);
+
+  const other = await new Client(endpoint).joinOrCreate("match", { initData: freshInitData(43) });
+  t.after(() => other.leave());
+  assert.equal(other.roomId, room.roomId);
 
   const reportPromise = once<RoomReport>(room, "report");
   room.send("command", { type: "build", fighterId: peewee.fighterId, col: 10, row: (2272 - field.arenas.yard.originY) / field.cell + 30 });
@@ -82,18 +88,18 @@ test("the match room rejects a browser and plays one signed player", async (t) =
   const built = await waitFor<MatchState>(room, "state", (state) => state.towers.length === 1);
   assert.equal(built.gold, 100 - peewee.goldCost);
   assert.equal(built.towers[0]?.fighterId, peewee.fighterId);
+  assert.equal(built.towers[0]?.owner, 0);
 
   const race = once<RoomReport>(room, "report");
   room.send("command", { type: "race", race: "elemental" });
   assert.deepEqual(await race, { ok: false, reason: "race" });
 
   const send = once<RoomReport>(room, "report");
-  room.send("command", { type: "send", creepId: "h002" });
-  assert.deepEqual(await send, { ok: false, reason: "unsupported" });
-
-  const other = await new Client(endpoint).joinOrCreate("match", { initData: freshInitData(43) });
-  t.after(() => other.leave());
-  assert.notEqual(other.roomId, room.roomId);
+  room.send("command", { type: "send", summonId: "h04O" });
+  assert.equal((await send).ok, true);
+  const afterSend = await waitFor<MatchState>(room, "state", (state) => state.players[0]?.income === 1);
+  assert.equal(afterSend.players[0]?.lumber, 10);
+  assert.deepEqual(afterSend.players[1]?.pendingSends, ["h04O"]);
 });
 
 function once<T>(room: { onMessage: (type: string, callback: (message: T) => void) => void }, type: string): Promise<T> {

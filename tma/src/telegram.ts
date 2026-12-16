@@ -29,11 +29,15 @@ export async function bootTelegram(): Promise<ShellStatus> {
   if (viewport.mount.isAvailable()) {
     try {
       await viewport.mount();
+      // expand = fullsize height; requestFullscreen = true fullscreen (Mini Apps v8+).
       if (viewport.expand.isAvailable()) {
         viewport.expand();
       }
+      if (viewport.requestFullscreen.isAvailable()) {
+        await viewport.requestFullscreen();
+      }
     } catch {
-      // Viewport metrics are optional for the shell.
+      // Viewport metrics and fullscreen are optional for the shell.
     }
   }
 
