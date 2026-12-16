@@ -1,4 +1,4 @@
-import { init, initData, miniApp, swipeBehavior, viewport } from "@telegram-apps/sdk";
+import { init, initData, miniApp, swipeBehavior } from "@telegram-apps/sdk";
 
 export interface ShellStatus {
   insideTelegram: boolean;
@@ -31,20 +31,6 @@ export async function bootTelegram(): Promise<ShellStatus> {
     swipeBehavior.mount();
     if (swipeBehavior.disableVertical.isAvailable()) {
       swipeBehavior.disableVertical();
-    }
-  }
-  if (viewport.mount.isAvailable()) {
-    try {
-      await viewport.mount();
-      // expand = fullsize height; requestFullscreen = true fullscreen (Mini Apps v8+).
-      if (viewport.expand.isAvailable()) {
-        viewport.expand();
-      }
-      if (viewport.requestFullscreen.isAvailable()) {
-        await viewport.requestFullscreen();
-      }
-    } catch {
-      // Viewport metrics and fullscreen are optional for the shell.
     }
   }
 
