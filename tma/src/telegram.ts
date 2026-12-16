@@ -1,4 +1,4 @@
-import { init, initData, miniApp, viewport } from "@telegram-apps/sdk";
+import { init, initData, miniApp, swipeBehavior, viewport } from "@telegram-apps/sdk";
 
 export interface ShellStatus {
   insideTelegram: boolean;
@@ -25,6 +25,13 @@ export async function bootTelegram(): Promise<ShellStatus> {
   }
   if (miniApp.ready.isAvailable()) {
     miniApp.ready();
+  }
+  // Pan on the field must not collapse the Mini App (Bot API 7.7+).
+  if (swipeBehavior.mount.isAvailable()) {
+    swipeBehavior.mount();
+    if (swipeBehavior.disableVertical.isAvailable()) {
+      swipeBehavior.disableVertical();
+    }
   }
   if (viewport.mount.isAvailable()) {
     try {
