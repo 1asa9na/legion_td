@@ -82,6 +82,29 @@ export interface BonusWave {
   armorType: ArmorType;
 }
 
+/** Barracks / Advanced Barracks summon. Paid in lumber; raises income by `income` (upoi). */
+export interface SendUnit {
+  id: string;
+  name: string;
+  seller: "barracks" | "advanced";
+  lumberCost: number;
+  /** Added to the sender's persistent income (war3map point value). */
+  income: number;
+  stats: CombatStats;
+}
+
+export type KingUpgradeKind = "hp" | "attack" | "regen";
+
+/** Town king upgrade purchase. Costs lumber; each buy adds +3 income on the map. */
+export interface KingUpgrade {
+  id: string;
+  name: string;
+  lumberCost: number;
+  income: number;
+  kind: KingUpgradeKind;
+  maxLevel: number;
+}
+
 export interface CatalogData {
   builderId: string;
   sellPercent: number;

@@ -2,12 +2,16 @@ import {
   creeps as catalogCreeps,
   field as defaultField,
   king as catalogKing,
+  kingUpgradeById,
   mech,
+  sendById,
+  STARTING_LUMBER,
   waves as catalogWaves,
   type CombatStats,
   type Creep,
   type FieldData,
   type King,
+  type KingUpgradeKind,
   type Point,
   type Tower,
   type Wave,
@@ -35,7 +39,10 @@ import {
 } from "./grid.js";
 
 export const DEFAULT_STARTING_GOLD = 100;
+export const DEFAULT_STARTING_LUMBER = STARTING_LUMBER;
 export const DEFAULT_KING_HP = catalogKing.stats.hp;
+/** 1v1 west/east. Solo tests use one seat; the room uses two. */
+export const DEFAULT_SEATS = 1;
 
 /** Start Game hardcodes the first wait. Later rounds use the wave table. */
 export const OPENING_PREPARE_MS = 90_000;
@@ -55,19 +62,47 @@ export type CreepOrder = "advance" | "chase" | "attack" | "king";
 /** Id 0 belongs to the king, so creeps can target it with the same field. */
 export const KING_ID = 0;
 
+/** Seat index: 0 = west/P1, 1 = east opponent in 1v1. */
+export type PlayerId = 0 | 1;
+
+export interface PlayerState {
+  id: PlayerId;
+  gold: number;
+  lumber: number;
+  /** Persistent income. Sends and king upgrades raise it. Building a tower does not. */
+  income: number;
+  roundGold: number;
+  kingHp: number;
+  kingMaxHp: number;
+  kingCooldownMs: number;
+  kingTargetId: number | null;
+  /** Purchase count only. Combat hit points and damage stay the catalog values. */
+  kingHpLevel: number;
+  kingAttackLevel: number;
+  kingRegenLevel: number;
+  /** Summon ids that spawn on this seat when the next wave starts. */
+  pendingSends: string[];
+}
+
 export type Command =
-  | { type: "build"; fighterId: string; col: number; row: number }
-  | { type: "upgrade"; id: number; fighterId: string }
-  | { type: "sell"; id: number }
-  | { type: "start" };
+  | { type: "build"; fighterId: string; col: number; row: number; player?: PlayerId }
+  | { type: "upgrade"; id: number; fighterId: string; player?: PlayerId }
+  | { type: "sell"; id: number; player?: PlayerId }
+  | { type: "start"; player?: PlayerId }
+  | { type: "send"; summonId: string; player?: PlayerId }
+  | { type: "kingUpgrade"; upgradeId: string; player?: PlayerId };
 
 export type CommandFailure =
   | "ended"
   | "gold"
+  | "lumber"
   | "occupied"
   | "unknown"
   | "root"
   | "path"
+  | "seat"
+  | "opponent"
+  | "max"
   | "missing"
   | "cell"
   | "round";
@@ -108,6 +143,7 @@ export type MatchEvent =
 
 export interface TowerState {
   id: number;
+  owner: PlayerId;
   fighterId: string;
   /** Top-left cell of the footprint. */
   col: number;
@@ -136,6 +172,8 @@ export interface TowerState {
 
 export interface CreepState {
   id: number;
+  /** Yard and king this creep fights on. */
+  lane: PlayerId;
   creepId: string;
   hp: number;
   maxHp: number;
@@ -150,6 +188,8 @@ export interface CreepState {
   collision: number;
   moveSpeed: number;
   bounty: number;
+  /** Barracks send. Bounty stays 0. */
+  summoned?: boolean;
   x: number;
   y: number;
   arena: ArenaId;
@@ -168,14 +208,19 @@ export interface MatchState {
   waveLevel: number;
   prepareMs: number;
   holdMs: number;
+  /** Mirror of `players[0]`. */
   gold: number;
-  /** Persistent income. Sends and king upgrades raise it. Building a tower does not. */
+  /** Mirror of `players[0].lumber`. */
+  lumber: number;
+  /** Mirror of `players[0].income`. Sends and king upgrades raise it. Building a tower does not. */
   income: number;
   roundGold: number;
+  /** Mirror of `players[0]`. */
   kingHp: number;
   kingMaxHp: number;
   kingCooldownMs: number;
   kingTargetId: number | null;
+  players: PlayerState[];
   towers: TowerState[];
   creeps: CreepState[];
   /** Events of the tick that just ran. The client draws shots and deaths from them. */
@@ -190,6 +235,9 @@ export interface MatchOptions {
   king?: King;
   field?: FieldData;
   startingGold?: number;
+  /** Defaults to `DEFAULT_SEATS`. Solo tests use one seat; a 1v1 room uses two. */
+  seats?: 1 | 2;
+  startingLumber?: number;
   openingPrepareMs?: number;
   footprint?: number;
 }
@@ -211,9 +259,12 @@ interface MatchRules {
   footprint: number;
   openingPrepareMs: number;
   firstPrepare: boolean;
+  /** Alias of `yards[0]` for solo helpers such as `canBuildAt`. */
   yard: Grid;
+  /** One pathing grid per seat. Same field geometry, separate copies. */
+  yards: Grid[];
   kingGrid: Grid;
-  yardFlows: YardFlows;
+  yardFlows: YardFlows[];
   kingFlow: FlowField;
 }
 
@@ -236,7 +287,17 @@ export function createMatch(options: MatchOptions = {}): Match {
     }
   }
 
-  const yard = makeGrid(fieldData.arenas.yard, fieldData.cell);
+  const seats = options.seats ?? DEFAULT_SEATS;
+  const startingGold = options.startingGold ?? DEFAULT_STARTING_GOLD;
+  const startingLumber = options.startingLumber ?? DEFAULT_STARTING_LUMBER;
+  const roundGold = waves[0]?.endRoundGold ?? 0;
+  const kingHp = king.stats.hp;
+  const players: PlayerState[] = [];
+  const yards: Grid[] = [];
+  for (let seat = 0; seat < seats; seat += 1) {
+    players.push(makePlayer(seat as PlayerId, startingGold, startingLumber, roundGold, kingHp));
+    yards.push(makeGrid(fieldData.arenas.yard, fieldData.cell));
+  }
   const kingGrid = makeGrid(fieldData.arenas.king, fieldData.cell);
   const match: Match = {
     rules: {
@@ -250,9 +311,10 @@ export function createMatch(options: MatchOptions = {}): Match {
       footprint: options.footprint ?? fieldData.footprint,
       openingPrepareMs: options.openingPrepareMs ?? OPENING_PREPARE_MS,
       firstPrepare: true,
-      yard,
+      yard: yards[0],
+      yards,
       kingGrid,
-      yardFlows: emptyYardFlows(yard),
+      yardFlows: yards.map((yard) => emptyYardFlows(yard)),
       kingFlow: buildFlowField(kingGrid, goalsFor(kingGrid, [kingPoint(fieldData)])),
     },
     state: {
@@ -263,13 +325,15 @@ export function createMatch(options: MatchOptions = {}): Match {
       waveLevel: waves[0]?.level ?? 0,
       prepareMs: 0,
       holdMs: 0,
-      gold: options.startingGold ?? DEFAULT_STARTING_GOLD,
+      gold: startingGold,
+      lumber: startingLumber,
       income: 0,
-      roundGold: waves[0]?.endRoundGold ?? 0,
-      kingHp: king.stats.hp,
-      kingMaxHp: king.stats.hp,
+      roundGold,
+      kingHp,
+      kingMaxHp: kingHp,
       kingCooldownMs: 0,
       kingTargetId: null,
+      players,
       towers: [],
       creeps: [],
       events: [],
@@ -279,6 +343,44 @@ export function createMatch(options: MatchOptions = {}): Match {
   refreshFlows(match);
   if (match.state.outcome === "playing") beginPrepare(match);
   return match;
+}
+
+function makePlayer(
+  id: PlayerId,
+  gold: number,
+  lumber: number,
+  roundGold: number,
+  kingHp: number,
+): PlayerState {
+  return {
+    id,
+    gold,
+    lumber,
+    income: 0,
+    roundGold,
+    kingHp,
+    kingMaxHp: kingHp,
+    kingCooldownMs: 0,
+    kingTargetId: null,
+    kingHpLevel: 0,
+    kingAttackLevel: 0,
+    kingRegenLevel: 0,
+    pendingSends: [],
+  };
+}
+
+/** Copies seat 0 onto the top-level gold, lumber, income, and king fields. */
+function syncPrimary(state: MatchState): void {
+  const primary = state.players[0];
+  if (!primary) return;
+  state.gold = primary.gold;
+  state.lumber = primary.lumber;
+  state.income = primary.income;
+  state.roundGold = primary.roundGold;
+  state.kingHp = primary.kingHp;
+  state.kingMaxHp = primary.kingMaxHp;
+  state.kingCooldownMs = primary.kingCooldownMs;
+  state.kingTargetId = primary.kingTargetId;
 }
 
 function emptyYardFlows(grid: Grid): YardFlows {
@@ -321,20 +423,24 @@ function kingPoint(fieldData: FieldData): Point {
   return { x: fieldData.king.x, y: fieldData.king.y };
 }
 
-/** Towers block the map's paths, so every build or sale rebuilds both flow fields. */
+/** Towers block only their owner's yard. Each build or sale rebuilds that seat's flows. */
 function refreshFlows(match: Match): void {
   const { rules, state } = match;
-  clearBlocked(rules.yard);
-  for (const tower of state.towers) {
-    blockFootprint(rules.yard, tower.col, tower.row, rules.footprint, true);
-  }
   const fieldData = rules.field;
   const gatePoint = fieldData.yardPath[fieldData.yardPath.length - 1] ?? fieldData.spawn;
-  rules.yardFlows = {
-    spawn: buildFlowField(rules.yard, goalsFor(rules.yard, [fieldData.spawn])),
-    mid: buildFlowField(rules.yard, goalsFor(rules.yard, [fieldData.yardPath[0] ?? fieldData.spawn])),
-    gate: buildFlowField(rules.yard, goalsFor(rules.yard, [gatePoint])),
-  };
+  for (let seat = 0; seat < rules.yards.length; seat += 1) {
+    const yard = rules.yards[seat];
+    clearBlocked(yard);
+    for (const tower of state.towers) {
+      if (tower.owner !== seat) continue;
+      blockFootprint(yard, tower.col, tower.row, rules.footprint, true);
+    }
+    rules.yardFlows[seat] = {
+      spawn: buildFlowField(yard, goalsFor(yard, [fieldData.spawn])),
+      mid: buildFlowField(yard, goalsFor(yard, [fieldData.yardPath[0] ?? fieldData.spawn])),
+      gate: buildFlowField(yard, goalsFor(yard, [gatePoint])),
+    };
+  }
   rules.kingFlow = buildFlowField(rules.kingGrid, goalsFor(rules.kingGrid, [kingPoint(fieldData)]));
 }
 
@@ -354,7 +460,8 @@ function beginPrepare(match: Match): void {
   const wave = match.rules.waves[match.state.waveIndex];
   match.state.phase = "prepare";
   match.state.waveLevel = wave.level;
-  match.state.roundGold = wave.endRoundGold;
+  for (const player of match.state.players) player.roundGold = wave.endRoundGold;
+  syncPrimary(match.state);
   match.state.prepareMs = match.rules.firstPrepare
     ? match.rules.openingPrepareMs
     : Math.round(wave.prepareSeconds * 1000);
@@ -418,8 +525,11 @@ function tickCombat(match: Match): void {
   removeDeadCreeps(match);
   maybeWarpFighters(match);
 
-  if (state.kingHp <= 0) {
-    state.kingHp = 0;
+  if (state.players.some((player) => player.kingHp <= 0)) {
+    for (const player of state.players) {
+      if (player.kingHp <= 0) player.kingHp = 0;
+    }
+    syncPrimary(state);
     state.outcome = "defeated";
     state.creeps = [];
     state.events.push({ kind: "defeat" });
@@ -432,37 +542,60 @@ function spawnWave(match: Match): void {
   const { state, rules } = match;
   const wave = rules.waves[state.waveIndex];
   const definition = rules.creeps[wave.creepId];
-  for (let index = 0; index < wave.count; index += 1) {
-    const offset = ringOffset(index, 18);
-    const creep: CreepState = {
-      id: state.nextId,
-      creepId: definition.id,
-      hp: definition.stats.hp,
-      maxHp: definition.stats.hp,
-      armor: definition.stats.armor,
-      armorType: definition.stats.armorType,
-      attackType: definition.stats.attackType,
-      damage: averageDamage(definition.stats.damageMin, definition.stats.damageMax),
-      cooldownMs: 0,
-      attackMs: Math.round(definition.stats.cooldown * 1000),
-      range: definition.stats.range,
-      acquire: definition.stats.acquire,
-      collision: definition.stats.collision,
-      moveSpeed: definition.stats.moveSpeed,
-      bounty: wave.bounty,
-      x: rules.field.spawn.x + offset.x,
-      y: rules.field.spawn.y + offset.y,
-      arena: "yard",
-      order: "advance",
-      targetId: null,
-      waypoint: 0,
-      leaked: false,
-      warped: false,
-    };
-    state.nextId += 1;
-    state.creeps.push(creep);
+  for (const player of state.players) {
+    for (let index = 0; index < wave.count; index += 1) {
+      spawnCreep(match, definition.id, definition.stats, wave.bounty, player.id, index, false);
+    }
+    for (let index = 0; index < player.pendingSends.length; index += 1) {
+      const send = sendById[player.pendingSends[index] ?? ""];
+      if (!send) continue;
+      spawnCreep(match, send.id, send.stats, 0, player.id, wave.count + index, true);
+    }
+    player.pendingSends = [];
   }
   state.events.push({ kind: "wave", level: wave.level, count: wave.count });
+}
+
+function spawnCreep(
+  match: Match,
+  creepId: string,
+  stats: CombatStats,
+  bounty: number,
+  lane: PlayerId,
+  slot: number,
+  summoned: boolean,
+): void {
+  const { state, rules } = match;
+  const offset = ringOffset(slot, 18);
+  const creep: CreepState = {
+    id: state.nextId,
+    lane,
+    creepId,
+    hp: stats.hp,
+    maxHp: stats.hp,
+    armor: stats.armor,
+    armorType: stats.armorType,
+    attackType: stats.attackType,
+    damage: averageDamage(stats.damageMin, stats.damageMax),
+    cooldownMs: 0,
+    attackMs: Math.round(stats.cooldown * 1000),
+    range: stats.range,
+    acquire: stats.acquire,
+    collision: stats.collision,
+    moveSpeed: stats.moveSpeed,
+    bounty,
+    summoned,
+    x: rules.field.spawn.x + offset.x,
+    y: rules.field.spawn.y + offset.y,
+    arena: "yard",
+    order: "advance",
+    targetId: null,
+    waypoint: 0,
+    leaked: false,
+    warped: false,
+  };
+  state.nextId += 1;
+  state.creeps.push(creep);
 }
 
 /** A deterministic sunflower spiral, so a wave never stacks on one point. */
@@ -485,7 +618,7 @@ function updateFighters(match: Match): void {
     const definition = towerDefinition(match, tower);
     if (!definition) continue;
     const stats = definition.stats;
-    const grid = tower.arena === "king" ? rules.kingGrid : rules.yard;
+    const grid = tower.arena === "king" ? rules.kingGrid : rules.yards[tower.owner];
     tower.cooldownMs = Math.max(0, tower.cooldownMs - TICK_MS);
 
     const target = nearestCreep(match, tower, stats.acquire);
@@ -549,19 +682,21 @@ function updateFighters(match: Match): void {
         rules.field.spawn.y,
         definition.moveSpeed,
         true,
-        rules.yardFlows.spawn,
+        rules.yardFlows[tower.owner].spawn,
       );
     }
   }
 }
 
 function towerFlow(match: Match, tower: TowerState): FlowField {
-  return tower.arena === "king" ? match.rules.kingFlow : match.rules.yardFlows.spawn;
+  if (tower.arena === "king") return match.rules.kingFlow;
+  return match.rules.yardFlows[tower.owner].spawn;
 }
 
 function creepFlow(match: Match, creep: CreepState): FlowField {
   if (creep.arena === "king") return match.rules.kingFlow;
-  return creep.waypoint === 0 ? match.rules.yardFlows.mid : match.rules.yardFlows.gate;
+  const flows = match.rules.yardFlows[creep.lane];
+  return creep.waypoint === 0 ? flows.mid : flows.gate;
 }
 
 function updateCreeps(match: Match, holding: boolean): void {
@@ -570,6 +705,7 @@ function updateCreeps(match: Match, holding: boolean): void {
   for (const creep of creeps) {
     if (creep.hp <= 0) continue;
     creep.cooldownMs = Math.max(0, creep.cooldownMs - TICK_MS);
+    const yard = rules.yards[creep.lane];
     const target = nearestEnemy(match, creep);
     if (target) {
       creep.targetId = target.id;
@@ -579,7 +715,7 @@ function updateCreeps(match: Match, holding: boolean): void {
       } else {
         creep.order = "chase";
         if (!holding) {
-          const grid = creep.arena === "king" ? rules.kingGrid : rules.yard;
+          const grid = creep.arena === "king" ? rules.kingGrid : yard;
           moveUnit(grid, creep, target.x, target.y, creep.moveSpeed, true, creepFlow(match, creep));
         }
       }
@@ -612,14 +748,14 @@ function updateCreeps(match: Match, holding: boolean): void {
     if (distance < 96 && creep.waypoint < path.length - 1) creep.waypoint += 1;
     const next = path[Math.min(creep.waypoint, path.length - 1)];
     const flow = creepFlow(match, creep);
-    const direction = flowAt(rules.yard, flow, creep.x, creep.y);
+    const direction = flowAt(yard, flow, creep.x, creep.y);
     if (!direction && !insideRect(creep, rules.field.gate)) {
       // Walled in by towers: the map would still let the wave through, so it
       // leaks to the king instead of standing in a pocket until the match ends.
       warpCreep(match, creep);
       continue;
     }
-    moveUnit(rules.yard, creep, next.x, next.y, creep.moveSpeed, true, flow);
+    moveUnit(yard, creep, next.x, next.y, creep.moveSpeed, true, flow);
     if (insideRect(creep, rules.field.gate)) warpCreep(match, creep);
   }
 }
@@ -636,7 +772,7 @@ function nearestCreep(match: Match, tower: TowerState, acquire: number): CreepSt
   let best: CreepState | undefined;
   let bestDistance = Number.POSITIVE_INFINITY;
   for (const creep of match.state.creeps) {
-    if (creep.hp <= 0 || creep.arena !== tower.arena) continue;
+    if (creep.hp <= 0 || creep.arena !== tower.arena || creep.lane !== tower.owner) continue;
     if (!canHit(tower.x, tower.y, acquire, creep.x, creep.y, creep.collision)) continue;
     const dx = tower.x - creep.x;
     const dy = tower.y - creep.y;
@@ -657,7 +793,9 @@ function nearestEnemy(match: Match, creep: CreepState): TargetRef | undefined {
   let best: TargetRef | undefined;
   let bestDistance = Number.POSITIVE_INFINITY;
   for (const tower of match.state.towers) {
-    if (!tower.fighting || tower.hp <= 0 || tower.arena !== creep.arena) continue;
+    if (!tower.fighting || tower.hp <= 0 || tower.arena !== creep.arena || tower.owner !== creep.lane) {
+      continue;
+    }
     const definition = towerDefinition(match, tower);
     if (!definition) continue;
     if (!canHit(creep.x, creep.y, creep.acquire, tower.x, tower.y, definition.collision)) continue;
@@ -694,7 +832,9 @@ function strike(match: Match, creep: CreepState, target: TargetRef): void {
   if (target.kind === "king") {
     const kingStats = match.rules.king.stats;
     const damage = shotDamage(creep.attackType, creep.damage, kingStats.armor, kingStats.armorType);
-    state.kingHp = Math.max(0, state.kingHp - damage);
+    const player = state.players[creep.lane];
+    player.kingHp = Math.max(0, player.kingHp - damage);
+    syncPrimary(state);
   } else {
     const tower = state.towers.find((item) => item.id === target.id);
     const definition = tower ? towerDefinition(match, tower) : undefined;
@@ -737,44 +877,47 @@ function updateKing(match: Match): void {
   const { state, rules } = match;
   const stats = rules.king.stats;
   const point = rules.field.king;
-  state.kingCooldownMs = Math.max(0, state.kingCooldownMs - TICK_MS);
-  let best: CreepState | undefined;
-  let bestDistance = Number.POSITIVE_INFINITY;
-  for (const creep of state.creeps) {
-    if (creep.hp <= 0 || creep.arena !== "king") continue;
-    if (!canHit(point.x, point.y, stats.acquire, creep.x, creep.y, creep.collision)) continue;
-    const dx = point.x - creep.x;
-    const dy = point.y - creep.y;
-    const distance = dx * dx + dy * dy;
-    if (
-      best === undefined ||
-      distance < bestDistance ||
-      (distance === bestDistance && creep.id < best.id)
-    ) {
-      best = creep;
-      bestDistance = distance;
+  for (const player of state.players) {
+    player.kingCooldownMs = Math.max(0, player.kingCooldownMs - TICK_MS);
+    let best: CreepState | undefined;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const creep of state.creeps) {
+      if (creep.hp <= 0 || creep.arena !== "king" || creep.lane !== player.id) continue;
+      if (!canHit(point.x, point.y, stats.acquire, creep.x, creep.y, creep.collision)) continue;
+      const dx = point.x - creep.x;
+      const dy = point.y - creep.y;
+      const distance = dx * dx + dy * dy;
+      if (
+        best === undefined ||
+        distance < bestDistance ||
+        (distance === bestDistance && creep.id < best.id)
+      ) {
+        best = creep;
+        bestDistance = distance;
+      }
     }
+    player.kingTargetId = best?.id ?? null;
+    if (!best) continue;
+    if (!canHit(point.x, point.y, stats.range, best.x, best.y, best.collision)) continue;
+    if (player.kingCooldownMs > 0) continue;
+    best.hp -= shotDamage(
+      stats.attackType,
+      averageDamage(stats.damageMin, stats.damageMax),
+      best.armor,
+      best.armorType,
+    );
+    player.kingCooldownMs += Math.round(stats.cooldown * 1000);
+    state.events.push({
+      kind: "shot",
+      source: "king",
+      fromX: point.x,
+      fromY: point.y,
+      toX: best.x,
+      toY: best.y,
+      attackType: stats.attackType,
+    });
   }
-  state.kingTargetId = best?.id ?? null;
-  if (!best) return;
-  if (!canHit(point.x, point.y, stats.range, best.x, best.y, best.collision)) return;
-  if (state.kingCooldownMs > 0) return;
-  best.hp -= shotDamage(
-    stats.attackType,
-    averageDamage(stats.damageMin, stats.damageMax),
-    best.armor,
-    best.armorType,
-  );
-  state.kingCooldownMs += Math.round(stats.cooldown * 1000);
-  state.events.push({
-    kind: "shot",
-    source: "king",
-    fromX: point.x,
-    fromY: point.y,
-    toX: best.x,
-    toY: best.y,
-    attackType: stats.attackType,
-  });
+  syncPrimary(state);
 }
 
 /**
@@ -867,7 +1010,7 @@ function separateUnits(match: Match): void {
     for (let right = left + 1; right < bodies.length; right += 1) {
       const a = bodies[left];
       const b = bodies[right];
-      if (a.arena !== b.arena) continue;
+      if (a.arena !== b.arena || bodySeat(a) !== bodySeat(b)) continue;
       let dx = b.x - a.x;
       let dy = b.y - a.y;
       let distance = Math.hypot(dx, dy);
@@ -889,7 +1032,7 @@ function separateUnits(match: Match): void {
   }
 
   for (const body of bodies) {
-    const grid = body.arena === "king" ? match.rules.kingGrid : match.rules.yard;
+    const grid = body.arena === "king" ? match.rules.kingGrid : match.rules.yards[bodySeat(body)];
     const radius = body.collision * 0.6;
     const useBlocked = true;
     if (!circleOpen(grid, body.x, body.y, radius, useBlocked)) {
@@ -909,6 +1052,11 @@ function separateUnits(match: Match): void {
   }
 }
 
+function bodySeat(body: Body): PlayerId {
+  if (body.tower) return body.tower.owner;
+  return body.creep?.lane ?? 0;
+}
+
 function removeDeadCreeps(match: Match): void {
   const { state } = match;
   const living: CreepState[] = [];
@@ -918,9 +1066,10 @@ function removeDeadCreeps(match: Match): void {
       continue;
     }
     state.events.push({ kind: "death", unit: "creep", id: creep.id, x: creep.x, y: creep.y });
-    if (!creep.leaked) state.gold += creep.bounty;
+    if (!creep.leaked) state.players[creep.lane].gold += creep.bounty;
   }
   state.creeps = living;
+  syncPrimary(state);
 }
 
 function warpCreep(match: Match, creep: CreepState): void {
@@ -951,13 +1100,18 @@ function warpCreep(match: Match, creep: CreepState): void {
 function maybeWarpFighters(match: Match): void {
   const { state, rules } = match;
   if (state.tick % 6 !== 0) return;
-  const yardCreeps = state.creeps.some((creep) => creep.hp > 0 && creep.arena === "yard");
-  if (yardCreeps) return;
-  const kingCreeps = state.creeps.some((creep) => creep.hp > 0 && creep.arena === "king");
-  if (!kingCreeps) return;
   let index = 0;
   for (const tower of state.towers) {
     if (!tower.fighting || tower.hp <= 0 || tower.arena !== "yard") continue;
+    const lane = tower.owner;
+    const yardCreeps = state.creeps.some(
+      (creep) => creep.hp > 0 && creep.arena === "yard" && creep.lane === lane,
+    );
+    if (yardCreeps) continue;
+    const kingCreeps = state.creeps.some(
+      (creep) => creep.hp > 0 && creep.arena === "king" && creep.lane === lane,
+    );
+    if (!kingCreeps) continue;
     const offset = ringOffset(index + 1, 22);
     index += 1;
     const fromX = tower.x;
@@ -981,8 +1135,14 @@ function maybeWarpFighters(match: Match): void {
 
 function endRound(match: Match): void {
   const { state, rules } = match;
-  state.gold += state.roundGold + state.income;
-  state.events.push({ kind: "round", level: state.waveLevel, gold: state.roundGold + state.income });
+  let reported = 0;
+  for (const player of state.players) {
+    const gained = player.roundGold + player.income;
+    player.gold += gained;
+    if (player.id === 0) reported = gained;
+  }
+  syncPrimary(state);
+  state.events.push({ kind: "round", level: state.waveLevel, gold: reported });
   for (const tower of state.towers) {
     tower.fresh = false;
     resetTower(match, tower);
@@ -999,15 +1159,21 @@ function endRound(match: Match): void {
 }
 
 function applyCommand(match: Match, command: Command): CommandReport {
+  const seat = command.player ?? 0;
+  if (seat >= match.state.players.length) return { ok: false, reason: "seat" };
   switch (command.type) {
     case "build":
-      return buildTower(match, command.fighterId, command.col, command.row);
+      return buildTower(match, seat, command.fighterId, command.col, command.row);
     case "upgrade":
-      return upgradeTower(match, command.id, command.fighterId);
+      return upgradeTower(match, seat, command.id, command.fighterId);
     case "sell":
-      return sellTower(match, command.id);
+      return sellTower(match, seat, command.id);
     case "start":
       return startWave(match);
+    case "send":
+      return sendCreep(match, seat, command.summonId);
+    case "kingUpgrade":
+      return buyKingUpgrade(match, seat, command.upgradeId);
   }
 }
 
@@ -1017,29 +1183,39 @@ function startWave(match: Match): CommandReport {
   return { ok: true };
 }
 
-function buildTower(match: Match, fighterId: string, col: number, row: number): CommandReport {
+function buildTower(
+  match: Match,
+  seat: PlayerId,
+  fighterId: string,
+  col: number,
+  row: number,
+): CommandReport {
   const { rules, state } = match;
   const definition = rules.towerById.get(fighterId);
   if (!definition) return { ok: false, reason: "unknown" };
   if (!rules.roots.has(fighterId)) return { ok: false, reason: "root" };
   if (!Number.isInteger(col) || !Number.isInteger(row)) return { ok: false, reason: "cell" };
+  const yard = rules.yards[seat];
   for (let dy = 0; dy < rules.footprint; dy += 1) {
     for (let dx = 0; dx < rules.footprint; dx += 1) {
-      if (!isBuildable(rules.yard, col + dx, row + dy)) return { ok: false, reason: "cell" };
-      if (isBlocked(rules.yard, col + dx, row + dy)) {
+      if (!isBuildable(yard, col + dx, row + dy)) return { ok: false, reason: "cell" };
+      if (isBlocked(yard, col + dx, row + dy)) {
         return { ok: false, reason: "occupied" };
       }
     }
   }
-  if (footprintOverlapsGate(match, col, row)) return { ok: false, reason: "cell" };
-  if (state.gold < definition.goldCost) return { ok: false, reason: "gold" };
+  if (footprintOverlapsGate(match, yard, col, row)) return { ok: false, reason: "cell" };
+  const player = state.players[seat];
+  if (player.gold < definition.goldCost) return { ok: false, reason: "gold" };
 
-  state.gold -= definition.goldCost;
+  player.gold -= definition.goldCost;
+  syncPrimary(state);
   const id = state.nextId;
   state.nextId += 1;
-  const home = footprintCenter(rules.yard, col, row, rules.footprint);
+  const home = footprintCenter(yard, col, row, rules.footprint);
   state.towers.push({
     id,
+    owner: seat,
     fighterId,
     col,
     row,
@@ -1063,17 +1239,19 @@ function buildTower(match: Match, fighterId: string, col: number, row: number): 
   return { ok: true, id };
 }
 
-function upgradeTower(match: Match, id: number, fighterId: string): CommandReport {
+function upgradeTower(match: Match, seat: PlayerId, id: number, fighterId: string): CommandReport {
   const { rules, state } = match;
-  const tower = state.towers.find((item) => item.id === id);
+  const tower = state.towers.find((item) => item.id === id && item.owner === seat);
   if (!tower) return { ok: false, reason: "missing" };
   const next = rules.towerById.get(fighterId);
   const current = rules.towerById.get(tower.fighterId);
   if (!next || !current) return { ok: false, reason: "unknown" };
   if (!current.upgradesTo.includes(fighterId)) return { ok: false, reason: "path" };
-  if (state.gold < next.goldCost) return { ok: false, reason: "gold" };
+  const player = state.players[seat];
+  if (player.gold < next.goldCost) return { ok: false, reason: "gold" };
 
-  state.gold -= next.goldCost;
+  player.gold -= next.goldCost;
+  syncPrimary(state);
   tower.fighterId = fighterId;
   tower.hp = next.stats.hp;
   tower.maxHp = next.stats.hp;
@@ -1084,8 +1262,7 @@ function upgradeTower(match: Match, id: number, fighterId: string): CommandRepor
 }
 
 /** Keeps the gate cell free so the wave can always leave the yard. */
-function footprintOverlapsGate(match: Match, col: number, row: number): boolean {
-  const grid = match.rules.yard;
+function footprintOverlapsGate(match: Match, grid: Grid, col: number, row: number): boolean {
   const gate = match.rules.field.gate;
   const x0 = grid.originX + col * grid.cell;
   const y0 = grid.originY + row * grid.cell;
@@ -1094,19 +1271,82 @@ function footprintOverlapsGate(match: Match, col: number, row: number): boolean 
   return x1 > gate.minX && x0 < gate.maxX && y1 > gate.minY && y0 < gate.maxY;
 }
 
-function sellTower(match: Match, id: number): CommandReport {
+function sellTower(match: Match, seat: PlayerId, id: number): CommandReport {
   const { rules, state } = match;
   if (state.phase === "combat") return { ok: false, reason: "round" };
-  const index = state.towers.findIndex((item) => item.id === id);
+  const index = state.towers.findIndex((item) => item.id === id && item.owner === seat);
   if (index < 0) return { ok: false, reason: "missing" };
   const tower = state.towers[index];
   const definition = rules.towerById.get(tower.fighterId);
   if (!definition) return { ok: false, reason: "unknown" };
-  state.gold += tower.fresh ? definition.value : definition.sellGold;
+  state.players[seat].gold += tower.fresh ? definition.value : definition.sellGold;
+  syncPrimary(state);
   state.towers.splice(index, 1);
   refreshFlows(match);
   state.events.push({ kind: "sell", id, col: tower.col, row: tower.row });
   return { ok: true, id };
+}
+
+function sendCreep(match: Match, seat: PlayerId, summonId: string): CommandReport {
+  const send = sendById[summonId];
+  if (!send) return { ok: false, reason: "unknown" };
+  const opponent = opponentOf(match, seat);
+  if (!opponent) return { ok: false, reason: "opponent" };
+  const player = match.state.players[seat];
+  if (player.lumber < send.lumberCost) return { ok: false, reason: "lumber" };
+  player.lumber -= send.lumberCost;
+  player.income += send.income;
+  opponent.pendingSends.push(summonId);
+  syncPrimary(match.state);
+  return { ok: true };
+}
+
+function opponentOf(match: Match, seat: PlayerId): PlayerState | undefined {
+  if (match.state.players.length < 2) return undefined;
+  return match.state.players[seat === 0 ? 1 : 0];
+}
+
+function buyKingUpgrade(match: Match, seat: PlayerId, upgradeId: string): CommandReport {
+  const upgrade = kingUpgradeById[upgradeId];
+  if (!upgrade) return { ok: false, reason: "unknown" };
+  const player = match.state.players[seat];
+  if (player.lumber < upgrade.lumberCost) return { ok: false, reason: "lumber" };
+  player.lumber -= upgrade.lumberCost;
+  const level = kingLevel(player, upgrade.kind);
+  if (level >= upgrade.maxLevel) {
+    player.lumber += upgrade.lumberCost;
+    syncPrimary(match.state);
+    return { ok: false, reason: "max" };
+  }
+  setKingLevel(player, upgrade.kind, level + 1);
+  player.income += upgrade.income;
+  syncPrimary(match.state);
+  return { ok: true };
+}
+
+function kingLevel(player: PlayerState, kind: KingUpgradeKind): number {
+  switch (kind) {
+    case "hp":
+      return player.kingHpLevel;
+    case "attack":
+      return player.kingAttackLevel;
+    case "regen":
+      return player.kingRegenLevel;
+  }
+}
+
+function setKingLevel(player: PlayerState, kind: KingUpgradeKind, level: number): void {
+  switch (kind) {
+    case "hp":
+      player.kingHpLevel = level;
+      break;
+    case "attack":
+      player.kingAttackLevel = level;
+      break;
+    case "regen":
+      player.kingRegenLevel = level;
+      break;
+  }
 }
 
 /** Build cell helper for the client: the top-left corner of a footprint. */
