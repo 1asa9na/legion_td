@@ -318,8 +318,10 @@ def main() -> None:
         "arenas": {"yard": yard, "king": king_arena},
         "spawn": spawn,
         "spawnRect": half_open(regions["1"]),
-        # Attack-move points: the mid band, then the corridor down to the king's platform.
-        "yardPath": [mid, king_warp],
+        # Attack-move points: the mid band, the gate on the road, then the corridor
+        # down to the king's platform. Aiming from mid straight at king_warp makes
+        # the flow field climb the north edge of the open band.
+        "yardPath": [mid, gate_point, king_warp],
         "warpZone": half_open(warp_zone),
         "world": world,
         "gate": gate,

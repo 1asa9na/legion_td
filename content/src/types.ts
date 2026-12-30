@@ -170,7 +170,7 @@ export interface FieldData {
   /** Where the wave appears. */
   spawn: Point;
   spawnRect: Rect;
-  /** Attack-move points the creeps get: the mid band, then down the corridor to the king. */
+  /** Attack-move points: the mid band, the gate on the road, then the corridor to the king. */
   yardPath: readonly Point[];
   /**
    * While a living creep is inside this rect the fighters stay on the field.
