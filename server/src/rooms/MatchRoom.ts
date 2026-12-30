@@ -1,4 +1,4 @@
-import { ClientState, ErrorCode, Room, ServerError, type AuthContext, type Client } from "colyseus";
+import { ClientState, ErrorCode, Protocol, Room, ServerError, type AuthContext, type Client } from "colyseus";
 import { TICK_MS, type CommandReport, type PlayerId } from "@legion/sim";
 import { verifyInitData, type TelegramPlayer } from "../initData.js";
 import { readIntent } from "../intent.js";
@@ -35,6 +35,7 @@ export class MatchRoom extends Room {
   private starting = false;
   private log: RoomLog | null = null;
   private crashed = false;
+  private closes = new Map<string, { code?: number; reason?: string }>();
 
   static override async onAuth(
     _token: string,
@@ -79,11 +80,17 @@ export class MatchRoom extends Room {
     });
   }
 
+  override onBeforeShutdown(): void {
+    this.log?.shutdown("graceful");
+    super.onBeforeShutdown();
+  }
+
   override onDispose(): void {
     this.log?.end("dispose");
   }
 
   override onJoin(client: Client, _options?: unknown, auth?: TelegramPlayer): void {
+    this.watchClose(client);
     if (this.phase !== "lobby" || this.starting) {
       client.leave();
       return;
@@ -100,7 +107,8 @@ export class MatchRoom extends Room {
     this.broadcastLobby();
   }
 
-  override onLeave(client: Client): void {
+  override onLeave(client: Client, consented?: boolean): void {
+    this.logLeave(client, consented === true);
     if (this.phase === "lobby") {
       this.dropLobbySeat(client.sessionId);
       if (this.seats.size > 0) this.broadcastLobby();
@@ -143,6 +151,30 @@ export class MatchRoom extends Room {
       seated.send("seat", { seat, seats });
     }
     this.broadcast("state", this.session.snapshot());
+  }
+
+  private watchClose(client: Client): void {
+    const ref = client.ref as { once?: (event: string, listener: (...args: unknown[]) => void) => void };
+    if (typeof ref.once !== "function") return;
+    ref.once("close", (...args: unknown[]) => {
+      const code = typeof args[0] === "number" ? args[0] : undefined;
+      const reason = closeReason(args[1]);
+      this.closes.set(client.sessionId, { code, reason });
+    });
+  }
+
+  private logLeave(client: Client, consented: boolean): void {
+    const close = this.closes.get(client.sessionId);
+    const closeCode = close?.code ?? (consented ? Protocol.WS_CLOSE_CONSENTED : undefined);
+    this.log?.leave({
+      sessionId: client.sessionId,
+      seat: this.seats.get(client.sessionId),
+      phase: this.phase,
+      consented,
+      closeCode,
+      closeReason: close?.reason,
+    });
+    this.closes.delete(client.sessionId);
   }
 
   private dropLobbySeat(sessionId: string): void {
@@ -211,6 +243,12 @@ export class MatchRoom extends Room {
       this.log?.exception(error, this.session.snapshot());
     }
   }
+}
+
+function closeReason(value: unknown): string | undefined {
+  if (typeof value === "string" && value) return value;
+  if (Buffer.isBuffer(value) && value.length > 0) return value.toString("utf8");
+  return undefined;
 }
 
 function displayName(player: TelegramPlayer | undefined): string {

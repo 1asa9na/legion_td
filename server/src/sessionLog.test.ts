@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { closeStaleSessions, openRoomLog } from "./sessionLog.js";
+import { closeStaleSessions, noteProcessSignal, openRoomLog } from "./sessionLog.js";
 import { MatchSession } from "./session.js";
 
 test("room log keeps the full event history and crash record on disk", () => {
@@ -50,5 +50,36 @@ test("room log keeps the full event history and crash record on disk", () => {
   };
   assert.equal(closed.processEnded, true);
   assert.equal(closed.live, false);
+  delete process.env.SESSION_LOG_DIR;
+});
+
+test("room log records leave, shutdown and process signal before session_end", () => {
+  const dir = mkdtempSync(join(tmpdir(), "legion-session-drop-"));
+  process.env.SESSION_LOG_DIR = dir;
+  const log = openRoomLog("roomB");
+  assert.ok(log);
+  noteProcessSignal("SIGTERM");
+  log.shutdown("graceful");
+  log.leave({
+    sessionId: "client-1",
+    seat: 0,
+    phase: "match",
+    consented: true,
+    closeCode: 4000,
+  });
+  log.end("dispose");
+  noteProcessSignal("SIGTERM");
+
+  const events = readFileSync(join(dir, "sessions", "roomB", "events.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { kind: string; signal?: string; closeCode?: number; consented?: boolean });
+  assert.deepEqual(
+    events.map((event) => event.kind),
+    ["session_start", "process_signal", "room_shutdown", "client_leave", "session_end"],
+  );
+  assert.equal(events[1]?.signal, "SIGTERM");
+  assert.equal(events[3]?.consented, true);
+  assert.equal(events[3]?.closeCode, 4000);
   delete process.env.SESSION_LOG_DIR;
 });
