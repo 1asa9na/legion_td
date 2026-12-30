@@ -47,8 +47,10 @@ export class MatchRoom extends Room {
     return player;
   }
 
-  override onCreate(): void {
+  override async onCreate(): Promise<void> {
     this.maxClients = 2;
+    // Keep the lobby off join/joinOrCreate. Guests enter with joinById(roomId).
+    await this.setPrivate(true);
     this.onMessage("begin", (client) => {
       void this.begin(client);
     });
