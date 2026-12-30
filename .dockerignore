@@ -4,6 +4,8 @@ node_modules
 .github
 .env
 *.log
+debug-sessions
+session-logs
 (attributes)
 (listfile)
 war3map*

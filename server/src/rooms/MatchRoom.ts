@@ -3,6 +3,7 @@ import { TICK_MS, type CommandReport, type PlayerId } from "@legion/sim";
 import { verifyInitData, type TelegramPlayer } from "../initData.js";
 import { readIntent } from "../intent.js";
 import { MatchSession } from "../session.js";
+import { openRoomLog, type RoomLog } from "../sessionLog.js";
 import { botUsername } from "../telegram.js";
 
 interface JoinOptions {
@@ -32,6 +33,8 @@ export class MatchRoom extends Room {
   private joinOrder: string[] = [];
   private hostSessionId: string | undefined;
   private starting = false;
+  private log: RoomLog | null = null;
+  private crashed = false;
 
   static override async onAuth(
     _token: string,
@@ -51,6 +54,7 @@ export class MatchRoom extends Room {
     this.maxClients = 2;
     // Keep the lobby off join/joinOrCreate. Guests enter with joinById(roomId).
     await this.setPrivate(true);
+    this.log = openRoomLog(this.roomId);
     this.onMessage("begin", (client) => {
       void this.begin(client);
     });
@@ -71,7 +75,12 @@ export class MatchRoom extends Room {
       }
       this.waiters.push(client);
       this.session.push(intent.command);
+      this.log?.command(intent.command, seat);
     });
+  }
+
+  override onDispose(): void {
+    this.log?.end("dispose");
   }
 
   override onJoin(client: Client, _options?: unknown, auth?: TelegramPlayer): void {
@@ -125,6 +134,7 @@ export class MatchRoom extends Room {
     }
     this.phase = "match";
     this.session = new MatchSession({ seats });
+    this.log?.begin(seats);
     this.setSimulationInterval(() => this.tick(), TICK_MS);
     for (const sessionId of this.joinOrder) {
       const seated = this.clients.find((item) => item.sessionId === sessionId);
@@ -157,35 +167,49 @@ export class MatchRoom extends Room {
     return undefined;
   }
 
+  private lobbyPlayers(): { seat: PlayerId; name: string }[] {
+    return this.joinOrder.flatMap((sessionId) => {
+      const seat = this.seats.get(sessionId);
+      const name = this.names.get(sessionId);
+      if (seat === undefined || name === undefined) return [];
+      return [{ seat, name }];
+    });
+  }
+
   private broadcastLobby(): void {
     const hostSeat = this.hostSessionId !== undefined ? this.seats.get(this.hostSessionId) : undefined;
     if (hostSeat === undefined) return;
     const payload: LobbyPayload = {
       code: this.roomId,
       hostSeat,
-      players: this.joinOrder.flatMap((sessionId) => {
-        const seat = this.seats.get(sessionId);
-        const name = this.names.get(sessionId);
-        if (seat === undefined || name === undefined) return [];
-        return [{ seat, name }];
-      }),
+      players: this.lobbyPlayers(),
     };
     const username = botUsername();
     if (username) {
       payload.invite = `https://t.me/${username}?startapp=${this.roomId}&mode=fullscreen`;
     }
     this.broadcast("lobby", payload);
+    this.log?.lobby(payload.players);
   }
 
   private tick(): void {
-    if (!this.session) return;
+    if (!this.session || this.crashed) return;
     const waiters = this.waiters;
     this.waiters = [];
-    const reports = this.session.tick();
-    for (let index = 0; index < waiters.length; index += 1) {
-      sendReport(waiters[index], reports[index]);
+    const commands = this.session.pendingCommands();
+    this.log?.tickStart(this.session.match.state.tick, commands);
+    try {
+      const reports = this.session.tick();
+      const state = this.session.snapshot();
+      this.log?.tickEnd(state, reports);
+      for (let index = 0; index < waiters.length; index += 1) {
+        sendReport(waiters[index], reports[index]);
+      }
+      this.broadcast("state", state);
+    } catch (error) {
+      this.crashed = true;
+      this.log?.exception(error, this.session.snapshot());
     }
-    this.broadcast("state", this.session.snapshot());
   }
 }
 

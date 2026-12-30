@@ -16,6 +16,9 @@ services:
       PORT: "2567"
       BOT_TOKEN: ${BOT_TOKEN:-}
       WEBAPP_URL: ${WEBAPP_URL:-}
+      SESSION_LOG_DIR: /data/session-logs
+    volumes:
+      - session-logs:/data/session-logs
     restart: unless-stopped
     expose:
       - "2567"
@@ -55,6 +58,11 @@ services:
     restart: unless-stopped
     environment:
       DEBUG_WEB_PORT: ${DEBUG_WEB_PORT:-8790}
+      DEBUG_WEB_LOG_DIR: /data/debug-sessions
+      SESSION_LOG_DIR: /data/session-logs
+    volumes:
+      - debug-sessions:/data/debug-sessions
+      - session-logs:/data/session-logs:ro
     ports:
       - "127.0.0.1:${DEBUG_WEB_PORT:-8790}:${DEBUG_WEB_PORT:-8790}"
     healthcheck:
@@ -73,3 +81,7 @@ networks:
   edge:
     external: true
     name: edge
+
+volumes:
+  debug-sessions:
+  session-logs:
