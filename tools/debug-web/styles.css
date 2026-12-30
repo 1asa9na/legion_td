@@ -1,0 +1,25 @@
+:root {
+  color-scheme: dark;
+  font-family: Segoe UI, sans-serif;
+  background: #12141a;
+  color: #e8eaef;
+}
+body { margin: 16px; }
+h1 { margin: 0 0 4px; font-size: 20px; }
+h2 { margin: 12px 0 6px; font-size: 14px; }
+.hint, .status, #buildHint { color: #9aa3b2; font-size: 13px; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+button, select, input { background: #1d2230; color: inherit; border: 1px solid #3a4358; padding: 4px 8px; }
+button { cursor: pointer; }
+.layout { display: grid; grid-template-columns: 440px 1fr; gap: 16px; }
+canvas { background: #0b0d12; border: 1px solid #2a3142; width: 440px; height: 720px; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { border-bottom: 1px solid #2a3142; padding: 3px 6px; text-align: left; white-space: nowrap; }
+pre { background: #0b0d12; padding: 8px; overflow: auto; max-height: 220px; font-size: 11px; }
+.stall { background: #5a1d1d; color: #ffd0d0; padding: 8px; }
+.hidden { display: none; }
+.logs { min-width: 0; overflow: auto; }
+.scroll { overflow: auto; max-width: 100%; }
+@media (max-width: 980px) {
+  .layout { grid-template-columns: 1fr; }
+}
