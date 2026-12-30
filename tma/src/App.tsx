@@ -8,11 +8,17 @@ import {
   type Snapshot,
 } from "./game";
 import type { MatchState } from "@legion/sim";
-import { joinMatch, type MatchConnection } from "./room";
+import {
+  createLobby,
+  joinLobby,
+  lobbyInviteUrl,
+  type LobbyState,
+  type MatchConnection,
+} from "./room";
 import { bootTelegram, type ShellStatus } from "./telegram";
 
 type Health = "unknown" | "up" | "down";
-type RoomStatus = "browser" | "joining" | "open" | "denied";
+type RoomStatus = "browser" | "menu" | "joining" | "lobby" | "open" | "denied";
 
 const ATTACK_LABEL: Record<string, string> = {
   pierce: "колющий",
@@ -43,33 +49,80 @@ function formatTime(ms: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
+function isHostOf(lobby: LobbyState | null, seat: number | undefined, created: boolean): boolean {
+  if (!lobby || lobby.players.length === 0) return created;
+  if (lobby.players.length === 1) return true;
+  if (seat !== undefined) return seat === lobby.hostSeat;
+  return created;
+}
+
 export function App() {
   const hostRef = useRef<HTMLDivElement>(null);
   const handleRef = useRef<GameHandle | null>(null);
   const matchRef = useRef<MatchConnection | null>(null);
   const stateRef = useRef<MatchState | null>(null);
   const initDataRef = useRef<string | null>(null);
+  const createdRef = useRef(false);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [shell, setShell] = useState<ShellStatus>({ insideTelegram: false, userLabel: null, initData: null });
+  const [shell, setShell] = useState<ShellStatus>({
+    insideTelegram: false,
+    userLabel: null,
+    initData: null,
+    startParam: null,
+  });
   const [health, setHealth] = useState<Health>("unknown");
   const [room, setRoom] = useState<RoomStatus>("browser");
   const [refusal, setRefusal] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [codeDraft, setCodeDraft] = useState("");
+  const [entryError, setEntryError] = useState<string | null>(null);
+  const [lobby, setLobby] = useState<LobbyState | null>(null);
+  const [mySeat, setMySeat] = useState<number | undefined>(undefined);
 
-  function attach(connection: MatchConnection): void {
+  function dropMatch(): void {
+    matchRef.current?.leave();
+    matchRef.current = null;
+    stateRef.current = null;
+    createdRef.current = false;
+    setSnapshot(null);
+    setReady(false);
+    setFailed(false);
+    setLobby(null);
+    setMySeat(undefined);
+    setRefusal(null);
+  }
+
+  function attach(connection: MatchConnection, created: boolean): void {
     matchRef.current?.leave();
     matchRef.current = connection;
+    createdRef.current = created;
     stateRef.current = connection.snapshot() ?? null;
     if (stateRef.current) handleRef.current?.setState(stateRef.current);
+    const seat = connection.seat();
+    if (seat !== undefined) setMySeat(seat);
+    const opened = connection.lobby();
+    setLobby(
+      opened ?? {
+        code: connection.roomId(),
+        hostSeat: 0,
+        players: [],
+      },
+    );
+    connection.onLobby((next) => {
+      if (matchRef.current !== connection) return;
+      setLobby(next);
+    });
     connection.onState((state) => {
       if (matchRef.current !== connection) return;
       stateRef.current = state;
       handleRef.current?.setState(state);
+      setRoom("open");
     });
-    connection.onSeat((seat) => {
+    connection.onSeat((next) => {
       if (matchRef.current !== connection) return;
-      handleRef.current?.setSeat(seat);
+      setMySeat(next);
+      handleRef.current?.setSeat(next);
     });
     connection.onReport((report) => {
       if (matchRef.current !== connection) return;
@@ -92,7 +145,23 @@ export function App() {
       setRefusal(report.ok ? null : failures[report.reason ?? ""] ?? "Так нельзя");
     });
     setSnapshot(null);
-    setRoom("open");
+    setEntryError(null);
+    setRoom(stateRef.current ? "open" : "lobby");
+  }
+
+  async function enterLobby(kind: "create" | "join", code?: string): Promise<void> {
+    const initData = initDataRef.current;
+    if (!initData) return;
+    setRoom("joining");
+    setEntryError(null);
+    try {
+      const connection =
+        kind === "create" ? await createLobby(initData) : await joinLobby((code ?? "").trim(), initData);
+      attach(connection, kind === "create");
+    } catch {
+      setRoom("menu");
+      setEntryError(kind === "create" ? "Не удалось создать лобби" : "Не удалось войти по коду");
+    }
   }
 
   useEffect(() => {
@@ -112,14 +181,22 @@ export function App() {
         return;
       }
       initDataRef.current = status.initData;
-      setRoom("joining");
-      try {
-        const connection = await joinMatch(status.initData);
-        if (cancel) connection.leave();
-        else attach(connection);
-      } catch {
-        if (!cancel) setRoom("denied");
+      if (status.startParam) {
+        setRoom("joining");
+        try {
+          const connection = await joinLobby(status.startParam, status.initData);
+          if (cancel) connection.leave();
+          else attach(connection, false);
+        } catch {
+          if (!cancel) {
+            setRoom("menu");
+            setEntryError("Не удалось войти по коду");
+            setCodeDraft(status.startParam);
+          }
+        }
+        return;
       }
+      setRoom("menu");
     });
     return () => {
       cancel = true;
@@ -147,6 +224,8 @@ export function App() {
           handle = created;
           handleRef.current = created;
           if (stateRef.current) created.setState(stateRef.current);
+          const seated = matchRef.current?.seat();
+          if (seated !== undefined) created.setSeat(seated);
           setReady(true);
         }
       })
@@ -161,19 +240,16 @@ export function App() {
     };
   }, [room]);
 
-  async function again(): Promise<void> {
-    const initData = initDataRef.current;
-    if (!initData) return;
-    matchRef.current?.leave();
-    matchRef.current = null;
-    stateRef.current = null;
-    setSnapshot(null);
-    setReady(false);
-    setRoom("joining");
+  function again(): void {
+    dropMatch();
+    setRoom(initDataRef.current ? "menu" : "browser");
+  }
+
+  async function copyCode(code: string): Promise<void> {
     try {
-      attach(await joinMatch(initData));
+      await navigator.clipboard.writeText(code);
     } catch {
-      setRoom("denied");
+      /* clipboard may be blocked outside a secure gesture */
     }
   }
 
@@ -185,11 +261,12 @@ export function App() {
   const kingRatio = snapshot && snapshot.kingMaxHp > 0 ? snapshot.kingHp / snapshot.kingMaxHp : 0;
   const waveAttack = snapshot ? ATTACK_LABEL[snapshot.wave.attackType] ?? snapshot.wave.attackType : "";
   const waveArmor = snapshot ? ARMOR_LABEL[snapshot.wave.armorType] ?? snapshot.wave.armorType : "";
+  const telegramLine = shell.insideTelegram ? (shell.userLabel ?? "сессия Telegram") : "открой приложение из меню бота";
+  const serverLine = health === "up" ? "на связи" : health === "down" ? "не запущен" : "проверка";
 
-  if (room !== "open") {
-    const telegramLine = shell.insideTelegram ? (shell.userLabel ?? "сессия Telegram") : "открой приложение из меню бота";
-    const serverLine = health === "up" ? "на связи" : health === "down" ? "не запущен" : "проверка";
-    const roomLine = room === "joining" ? "вход" : room === "denied" ? "доступ не подтверждён" : "нужен Telegram";
+  if (room !== "open" && room !== "lobby") {
+    const roomLine =
+      room === "joining" ? "вход" : room === "denied" ? "доступ не подтверждён" : room === "menu" ? "лобби" : "нужен Telegram";
     return (
       <div className="app entry">
         <p className="eyebrow">Legion TD</p>
@@ -197,6 +274,60 @@ export function App() {
         <p>{telegramLine}</p>
         <p>Сервер: {serverLine}</p>
         <p>Комната: {roomLine}</p>
+        {room === "menu" && (
+          <>
+            <button type="button" className="primary" onClick={() => void enterLobby("create")}>
+              Создать лобби
+            </button>
+            <input
+              value={codeDraft}
+              onChange={(event) => setCodeDraft(event.target.value)}
+              placeholder="Код лобби"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+            <button
+              type="button"
+              className="secondary"
+              disabled={!codeDraft.trim()}
+              onClick={() => void enterLobby("join", codeDraft)}
+            >
+              Войти
+            </button>
+            {entryError && <p className="entry-error">{entryError}</p>}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  if (room === "lobby") {
+    const code = lobby?.code ?? matchRef.current?.roomId() ?? "";
+    const host = isHostOf(lobby, mySeat, createdRef.current);
+    const invite = lobby ? lobbyInviteUrl(lobby) : undefined;
+    return (
+      <div className="app entry">
+        <p className="eyebrow">Legion TD</p>
+        <h1>Лобби</h1>
+        <p>{telegramLine}</p>
+        <p className="lobby-code">{code}</p>
+        <button type="button" className="secondary" onClick={() => void copyCode(code)}>
+          Скопировать код
+        </button>
+        {invite && <p className="lobby-invite">{invite}</p>}
+        <ul className="lobby-players">
+          {(lobby?.players ?? []).map((player) => (
+            <li key={`${player.seat}-${player.name}`}>{player.name}</li>
+          ))}
+        </ul>
+        {host ? (
+          <button type="button" className="primary" onClick={() => matchRef.current?.begin()}>
+            Начать
+          </button>
+        ) : (
+          <p>Ждём хоста</p>
+        )}
       </div>
     );
   }
@@ -409,7 +540,7 @@ export function App() {
             <p>
               Волна {snapshot.waveLevel} из {snapshot.totalWaves}. Золото: {snapshot.gold}.
             </p>
-            <button type="button" onClick={() => void again()}>
+            <button type="button" onClick={() => again()}>
               Начать заново
             </button>
           </div>
