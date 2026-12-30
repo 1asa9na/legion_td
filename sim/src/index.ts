@@ -30,7 +30,8 @@ export {
   createMatch,
   isYardOpen,
   step,
-  DEFAULT_ASSIST_RADIUS,
+  AGGRO_STRATEGIES,
+  DEFAULT_CALL_RADIUS,
 } from "./match.js";
 export type {
   ArenaId,
