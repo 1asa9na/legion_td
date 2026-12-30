@@ -3,24 +3,35 @@ import { TICK_MS, type CommandReport, type PlayerId } from "@legion/sim";
 import { verifyInitData, type TelegramPlayer } from "../initData.js";
 import { readIntent } from "../intent.js";
 import { MatchSession } from "../session.js";
+import { botUsername } from "../telegram.js";
 
 interface JoinOptions {
   initData?: unknown;
 }
 
-interface SeatClient {
-  client: Client;
-  seat: PlayerId;
+type Phase = "lobby" | "match";
+
+interface LobbyPayload {
+  code: string;
+  hostSeat: PlayerId;
+  players: { seat: PlayerId; name: string }[];
+  invite?: string;
 }
 
 /**
- * 1v1 match: two Telegram seats, shared tick, Mech only.
- * Seat 0 joins first; seat 1 is the opponent. Commands are stamped with the seat.
+ * Match room: lobby until the host begins, then a shared tick.
+ * First joiner is host. Seat 0 / 1 are lobby slots; on begin they are renumbered
+ * 0..N-1 in join order. Commands are stamped with the match seat.
  */
 export class MatchRoom extends Room {
-  private session = new MatchSession({ seats: 2 });
+  private phase: Phase = "lobby";
+  private session: MatchSession | undefined;
   private waiters: Client[] = [];
   private seats = new Map<string, PlayerId>();
+  private names = new Map<string, string>();
+  private joinOrder: string[] = [];
+  private hostSessionId: string | undefined;
+  private starting = false;
 
   static override async onAuth(
     _token: string,
@@ -38,7 +49,14 @@ export class MatchRoom extends Room {
 
   override onCreate(): void {
     this.maxClients = 2;
+    this.onMessage("begin", (client) => {
+      void this.begin(client);
+    });
     this.onMessage("command", (client, message: unknown) => {
+      if (this.phase !== "match" || !this.session) {
+        client.send("report", { ok: false, reason: "invalid" });
+        return;
+      }
       const seat = this.seats.get(client.sessionId);
       if (seat === undefined) {
         client.send("report", { ok: false, reason: "seat" });
@@ -52,22 +70,82 @@ export class MatchRoom extends Room {
       this.waiters.push(client);
       this.session.push(intent.command);
     });
-    this.setSimulationInterval(() => this.tick(), TICK_MS);
   }
 
-  override onJoin(client: Client): void {
+  override onJoin(client: Client, _options?: unknown, auth?: TelegramPlayer): void {
+    if (this.phase !== "lobby" || this.starting) {
+      client.leave();
+      return;
+    }
     const seat = this.nextSeat();
     if (seat === undefined) {
       client.leave();
       return;
     }
     this.seats.set(client.sessionId, seat);
-    client.send("seat", { seat, seats: 2 });
-    client.send("state", this.session.snapshot());
+    this.names.set(client.sessionId, displayName(auth ?? (client.auth as TelegramPlayer | undefined)));
+    this.joinOrder.push(client.sessionId);
+    if (this.hostSessionId === undefined) this.hostSessionId = client.sessionId;
+    this.broadcastLobby();
   }
 
   override onLeave(client: Client): void {
+    if (this.phase === "lobby") {
+      this.dropLobbySeat(client.sessionId);
+      if (this.seats.size > 0) this.broadcastLobby();
+      return;
+    }
     this.seats.delete(client.sessionId);
+  }
+
+  private async begin(client: Client): Promise<void> {
+    if (
+      this.phase !== "lobby" ||
+      this.starting ||
+      client.sessionId !== this.hostSessionId ||
+      this.seats.size < 1
+    ) {
+      client.send("report", { ok: false, reason: "invalid" });
+      return;
+    }
+    this.starting = true;
+    await this.lock();
+    if (this.seats.size < 1) {
+      this.starting = false;
+      return;
+    }
+    this.renumberSeats();
+    const seats = this.seats.size;
+    if (seats !== 1 && seats !== 2) {
+      this.starting = false;
+      client.send("report", { ok: false, reason: "invalid" });
+      return;
+    }
+    this.phase = "match";
+    this.session = new MatchSession({ seats });
+    this.setSimulationInterval(() => this.tick(), TICK_MS);
+    for (const sessionId of this.joinOrder) {
+      const seated = this.clients.find((item) => item.sessionId === sessionId);
+      const seat = this.seats.get(sessionId);
+      if (!seated || seat === undefined) continue;
+      seated.send("seat", { seat, seats });
+    }
+    this.broadcast("state", this.session.snapshot());
+  }
+
+  private dropLobbySeat(sessionId: string): void {
+    this.seats.delete(sessionId);
+    this.names.delete(sessionId);
+    this.joinOrder = this.joinOrder.filter((id) => id !== sessionId);
+    if (this.hostSessionId === sessionId) {
+      this.hostSessionId = this.joinOrder[0];
+    }
+  }
+
+  private renumberSeats(): void {
+    this.joinOrder.forEach((sessionId, index) => {
+      this.seats.set(sessionId, index as PlayerId);
+    });
   }
 
   private nextSeat(): PlayerId | undefined {
@@ -77,7 +155,28 @@ export class MatchRoom extends Room {
     return undefined;
   }
 
+  private broadcastLobby(): void {
+    const hostSeat = this.hostSessionId !== undefined ? this.seats.get(this.hostSessionId) : undefined;
+    if (hostSeat === undefined) return;
+    const payload: LobbyPayload = {
+      code: this.roomId,
+      hostSeat,
+      players: this.joinOrder.flatMap((sessionId) => {
+        const seat = this.seats.get(sessionId);
+        const name = this.names.get(sessionId);
+        if (seat === undefined || name === undefined) return [];
+        return [{ seat, name }];
+      }),
+    };
+    const username = botUsername();
+    if (username) {
+      payload.invite = `https://t.me/${username}?startapp=${this.roomId}&mode=fullscreen`;
+    }
+    this.broadcast("lobby", payload);
+  }
+
   private tick(): void {
+    if (!this.session) return;
     const waiters = this.waiters;
     this.waiters = [];
     const reports = this.session.tick();
@@ -86,6 +185,12 @@ export class MatchRoom extends Room {
     }
     this.broadcast("state", this.session.snapshot());
   }
+}
+
+function displayName(player: TelegramPlayer | undefined): string {
+  if (player?.firstName) return player.firstName;
+  if (player?.username) return player.username;
+  return "";
 }
 
 function sendReport(client: Client | undefined, report: CommandReport | undefined): void {
