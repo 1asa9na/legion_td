@@ -18,10 +18,23 @@ import type { Command, MatchState } from "@legion/sim";
 const IDLE_MS = 1500;
 const LAST_TICKS = 40;
 const LAST_COMMANDS = 80;
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGUSR2"] as const;
+
+const liveLogs = new Set<RoomLog>();
+let stopSignalsRegistered = false;
 
 export interface SessionException {
   message: string;
   stack: string;
+}
+
+export interface ClientLeaveLog {
+  sessionId: string;
+  seat?: number;
+  phase: string;
+  consented: boolean;
+  closeCode?: number;
+  closeReason?: string;
 }
 
 export interface RoomLog {
@@ -33,12 +46,42 @@ export interface RoomLog {
   tickEnd(state: MatchState, reports: unknown): void;
   exception(error: unknown, state: MatchState | undefined): void;
   touchLive(state: MatchState | undefined, expectTicks: boolean): void;
+  leave(info: ClientLeaveLog): void;
+  shutdown(cause: string): void;
   end(reason: string): void;
 }
 
 export function sessionLogDir(): string | undefined {
   const dir = process.env.SESSION_LOG_DIR;
   return dir && dir.trim() ? dir : undefined;
+}
+
+/** Write process stop signals to every live room log. Safe to call more than once. */
+export function registerProcessSignalLog(): void {
+  if (stopSignalsRegistered) return;
+  stopSignalsRegistered = true;
+  for (const signal of STOP_SIGNALS) {
+    process.on(signal, () => {
+      noteProcessSignal(signal);
+    });
+  }
+  process.on("uncaughtException", (error) => {
+    noteProcessException(error);
+  });
+}
+
+export function noteProcessSignal(signal: string): void {
+  for (const log of liveLogs) {
+    log.event({ kind: "process_signal", signal });
+  }
+}
+
+export function noteProcessException(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  const stack = error instanceof Error ? (error.stack ?? "") : "";
+  for (const log of liveLogs) {
+    log.event({ kind: "process_exception", message, stack });
+  }
 }
 
 export function closeStaleSessions(): void {
@@ -118,7 +161,7 @@ export function openRoomLog(roomId: string): RoomLog | null {
     });
   };
 
-  return {
+  const log: RoomLog = {
     event(payload) {
       appendEvent(dir, payload);
     },
@@ -217,13 +260,33 @@ export function openRoomLog(roomId: string): RoomLog | null {
       );
       save();
     },
+    leave(info) {
+      const payload: Record<string, unknown> = {
+        kind: "client_leave",
+        sessionId: info.sessionId,
+        phase: info.phase,
+        consented: info.consented,
+      };
+      if (info.seat !== undefined) payload.seat = info.seat;
+      if (info.closeCode !== undefined) payload.closeCode = info.closeCode;
+      if (info.closeReason) payload.closeReason = info.closeReason;
+      appendEvent(dir, payload);
+      save();
+    },
+    shutdown(cause) {
+      appendEvent(dir, { kind: "room_shutdown", cause });
+      save();
+    },
     end(reason) {
+      liveLogs.delete(log);
       record.live = false;
       record.expectTicks = false;
       appendEvent(dir, { kind: "session_end", reason });
       save();
     },
   };
+  liveLogs.add(log);
+  return log;
 }
 
 function unitSlice(state: MatchState) {
