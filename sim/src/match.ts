@@ -16,7 +16,18 @@ import {
   type Tower,
   type Wave,
 } from "@legion/content";
-import { DEFAULT_CALL_RADIUS, signalTargets } from "./aggro.js";
+import { DEFAULT_CALL_RADIUS, signalTargets, type AggroStrategy } from "./aggro.js";
+import {
+  beginTickDebug,
+  emptyDebug,
+  notePath,
+  noteShot,
+  noteTargetBefore,
+  takeTickBag,
+  tickStrategies,
+  type MatchDebug,
+  type UnitTickDebug,
+} from "./debug.js";
 import { averageDamage, canHit, shotDamage } from "./combat.js";
 import { TICK_MS } from "./clock.js";
 import {
@@ -278,7 +289,11 @@ interface MatchRules {
 export interface Match {
   readonly rules: MatchRules;
   state: MatchState;
+  /** Last combat tick notes. Not part of `MatchState` and not sent to the Telegram client. */
+  debug: MatchDebug;
 }
+
+export type { MatchDebug, UnitTickDebug } from "./debug.js";
 
 export function createMatch(options: MatchOptions = {}): Match {
   const towers = options.towers ?? mech.towers;
@@ -325,6 +340,7 @@ export function createMatch(options: MatchOptions = {}): Match {
       yardFlows: yards.map((yard) => emptyYardFlows(yard)),
       kingFlow: buildFlowField(kingGrid, goalsFor(kingGrid, [kingPoint(fieldData)])),
     },
+    debug: emptyDebug(),
     state: {
       tick: 0,
       phase: "prepare",
@@ -461,6 +477,7 @@ export function step(match: Match, commands: readonly Command[] = []): CommandRe
   if (match.state.phase === "prepare") tickPrepare(match);
   else tickCombat(match);
   match.state.tick += 1;
+  match.debug.tick = match.state.tick;
   return reports;
 }
 
@@ -515,7 +532,10 @@ function beginCombat(match: Match): void {
 
 function tickPrepare(match: Match): void {
   match.state.prepareMs -= TICK_MS;
-  if (match.state.prepareMs > 0) return;
+  if (match.state.prepareMs > 0) {
+    match.debug = { tick: match.state.tick, units: [], towerCells: match.state.towers.map((tower) => ({ id: tower.id, owner: tower.owner, col: tower.col, row: tower.row })), nonFinite: [] };
+    return;
+  }
   match.state.prepareMs = 0;
   beginCombat(match);
   tickCombat(match);
@@ -526,6 +546,9 @@ function tickCombat(match: Match): void {
   const holding = state.holdMs > 0;
   if (holding) state.holdMs = Math.max(0, state.holdMs - TICK_MS);
 
+  beginTickDebug(match);
+  for (const tower of state.towers) noteTargetBefore(match, tower.id, tower.targetId);
+  for (const creep of state.creeps) noteTargetBefore(match, creep.id, creep.targetId);
   resolveAggression(match);
   updateFighters(match);
   updateCreeps(match, holding);
@@ -533,6 +556,7 @@ function tickCombat(match: Match): void {
   separateUnits(match);
   removeDeadCreeps(match);
   maybeWarpFighters(match);
+  finishTickDebug(match);
 
   if (state.players.some((player) => player.kingHp <= 0)) {
     for (const player of state.players) {
@@ -627,28 +651,39 @@ function resolveAggression(match: Match): void {
   const { state, rules } = match;
   const fighters = state.towers.filter((tower) => tower.fighting && tower.hp > 0);
   const creeps = state.creeps.filter((creep) => creep.hp > 0);
+  const strategies = tickStrategies(match);
 
   for (const tower of fighters) {
     const definition = towerDefinition(match, tower);
     const held = heldCreep(match, tower);
     const acquired = held || !definition ? undefined : nearestCreep(match, tower, definition.stats.acquire);
     tower.targetId = held?.id ?? acquired?.id ?? null;
+    if (held) strategies.set(tower.id, "hold");
+    else if (acquired) strategies.set(tower.id, "acquire");
   }
   for (const creep of creeps) {
     const held = heldEnemy(match, creep);
     const acquired = held ? undefined : nearestEnemy(match, creep);
     creep.targetId = held?.id ?? acquired?.id ?? null;
+    if (held) strategies.set(creep.id, "hold");
+    else if (acquired) strategies.set(creep.id, "acquire");
   }
 
   for (const creep of creeps) {
     if (creep.targetId !== null) continue;
     const attacker = creepAggressor(match, creep);
-    if (attacker) creep.targetId = attacker.id;
+    if (attacker) {
+      creep.targetId = attacker.id;
+      strategies.set(creep.id, "retaliate");
+    }
   }
   for (const tower of fighters) {
     if (tower.targetId !== null) continue;
     const attacker = fighterAggressor(match, tower);
-    if (attacker) tower.targetId = attacker.id;
+    if (attacker) {
+      tower.targetId = attacker.id;
+      strategies.set(tower.id, "retaliate");
+    }
   }
 
   const creepTargets = new Map<number, number>();
@@ -666,7 +701,10 @@ function resolveAggression(match: Match): void {
   for (const creep of creeps) {
     if (creep.targetId !== null) continue;
     const heard = creepHeard.get(creep.id);
-    if (heard !== undefined && enemyById(match, creep, heard)) creep.targetId = heard;
+    if (heard !== undefined && enemyById(match, creep, heard)) {
+      creep.targetId = heard;
+      strategies.set(creep.id, "signal");
+    }
   }
 
   const fighterTargets = new Map<number, number>();
@@ -685,7 +723,10 @@ function resolveAggression(match: Match): void {
     if (tower.targetId !== null) continue;
     const heard = fighterHeard.get(tower.id);
     const creep = heard === undefined ? undefined : state.creeps.find((item) => item.id === heard);
-    if (creep && creep.hp > 0 && creep.arena === tower.arena) tower.targetId = creep.id;
+    if (creep && creep.hp > 0 && creep.arena === tower.arena) {
+      tower.targetId = creep.id;
+      strategies.set(tower.id, "signal");
+    }
   }
 }
 
@@ -725,6 +766,7 @@ function updateFighters(match: Match): void {
           );
           target.hp -= damage;
           tower.cooldownMs += Math.round(stats.cooldown * 1000);
+          noteShot(match, tower.id);
           state.events.push({
             kind: "shot",
             source: "fighter",
@@ -787,6 +829,7 @@ function updateCreeps(match: Match, holding: boolean): void {
   for (const creep of creeps) {
     if (creep.hp <= 0) continue;
     creep.cooldownMs = Math.max(0, creep.cooldownMs - TICK_MS);
+    noteCreepPathGoal(match, creep);
     const yard = rules.yards[creep.lane];
     const target = creep.targetId === null ? undefined : enemyById(match, creep, creep.targetId);
     if (target) {
@@ -808,6 +851,7 @@ function updateCreeps(match: Match, holding: boolean): void {
     if (holding) continue;
     if (creep.arena === "king") {
       creep.order = "king";
+      notePath(match, creep.id, creep.waypoint, rules.field.king.x, rules.field.king.y);
       moveUnit(
         rules.kingGrid,
         creep,
@@ -836,6 +880,7 @@ function updateCreeps(match: Match, holding: boolean): void {
       }
     }
     const next = path[Math.min(creep.waypoint, last)];
+    notePath(match, creep.id, creep.waypoint, next.x, next.y);
     const flow = creepFlow(match, creep);
     const direction = flowAt(yard, flow, creep.x, creep.y);
     if (!direction && !insideRect(creep, rules.field.gate)) {
@@ -1062,6 +1107,7 @@ function strike(match: Match, creep: CreepState, target: TargetRef): void {
       }
     }
   }
+  noteShot(match, creep.id);
   state.events.push({
     kind: "shot",
     source: "creep",
@@ -1108,6 +1154,7 @@ function updateKing(match: Match): void {
       best.armorType,
     );
     player.kingCooldownMs += Math.round(stats.cooldown * 1000);
+    noteShot(match, KING_ID);
     state.events.push({
       kind: "shot",
       source: "king",
@@ -1562,4 +1609,214 @@ export function canBuildAt(match: Match, col: number, row: number): boolean {
 export function isYardOpen(match: Match, x: number, y: number): boolean {
   const { col, row } = worldToCell(match.rules.yard, x, y);
   return isOpen(match.rules.yard, col, row);
+}
+
+function noteCreepPathGoal(match: Match, creep: CreepState): void {
+  if (creep.arena === "king") {
+    notePath(match, creep.id, creep.waypoint, match.rules.field.king.x, match.rules.field.king.y);
+    return;
+  }
+  const path = match.rules.field.yardPath;
+  const goal = path[Math.min(creep.waypoint, path.length - 1)];
+  if (goal) notePath(match, creep.id, creep.waypoint, goal.x, goal.y);
+}
+
+/** Left-road center from `field.spawn.x` / `yardPath[0].x` on this map. */
+const ROAD_CENTER_X = -5696;
+/** Right edge of the left-road walkable strip: originX -6464 + 21*64. */
+const LEFT_ROAD_RIGHT_X = -5120;
+
+function finiteNumbers(...values: number[]): boolean {
+  return values.every((value) => Number.isFinite(value));
+}
+
+function blankPathNotes(): Pick<
+  UnitTickDebug,
+  | "waypoint"
+  | "pathGoalX"
+  | "pathGoalY"
+  | "distToGoal"
+  | "nearGoal"
+  | "lineOpen"
+  | "flowX"
+  | "flowY"
+  | "inGate"
+  | "dxRoadCenter"
+  | "dxRoadEdge"
+> {
+  return {
+    waypoint: null,
+    pathGoalX: null,
+    pathGoalY: null,
+    distToGoal: null,
+    nearGoal: null,
+    lineOpen: null,
+    flowX: null,
+    flowY: null,
+    inGate: null,
+    dxRoadCenter: null,
+    dxRoadEdge: null,
+  };
+}
+
+function finishTickDebug(match: Match): void {
+  const bag = takeTickBag(match);
+  const units: UnitTickDebug[] = [];
+  const nonFinite: string[] = [];
+  const towerCells = match.state.towers.map((tower) => ({
+    id: tower.id,
+    owner: tower.owner,
+    col: tower.col,
+    row: tower.row,
+  }));
+
+  for (const tower of match.state.towers) {
+    if (!finiteNumbers(tower.x, tower.y, tower.hp)) nonFinite.push(`fighter:${tower.id}`);
+    if (!tower.fighting || tower.hp <= 0) continue;
+    const definition = towerDefinition(match, tower);
+    const aggressors = match.state.creeps
+      .filter((creep) => creep.hp > 0 && creep.arena === tower.arena && creep.targetId === tower.id)
+      .map((creep) => ({ id: creep.id, dist: Math.hypot(tower.x - creep.x, tower.y - creep.y) }));
+    const target = tower.targetId === null ? undefined : match.state.creeps.find((creep) => creep.id === tower.targetId);
+    units.push({
+      id: tower.id,
+      kind: "fighter",
+      strategy: bag.strategies.get(tower.id) ?? "none",
+      targetId: tower.targetId,
+      targetBefore: bag.targetsBefore.get(tower.id) ?? null,
+      shot: bag.shots.has(tower.id),
+      inAggro: aggressors.length > 0,
+      aggressorIds: aggressors.map((item) => item.id),
+      aggressors,
+      acquire: definition?.stats.acquire ?? null,
+      nearestTowerId: null,
+      nearestTowerDist: null,
+      canHitNearest: null,
+      canHitTarget:
+        target && definition
+          ? canHit(tower.x, tower.y, definition.stats.range, target.x, target.y, target.collision)
+          : null,
+      finite: finiteNumbers(tower.x, tower.y, tower.hp),
+      ...blankPathNotes(),
+    });
+  }
+
+  for (const creep of match.state.creeps) {
+    if (!finiteNumbers(creep.x, creep.y, creep.hp)) nonFinite.push(`creep:${creep.id}`);
+    if (creep.hp <= 0) continue;
+    const aggressors: { id: number; dist: number }[] = [];
+    for (const tower of match.state.towers) {
+      if (tower.fighting && tower.hp > 0 && tower.arena === creep.arena && tower.targetId === creep.id) {
+        aggressors.push({ id: tower.id, dist: Math.hypot(creep.x - tower.x, creep.y - tower.y) });
+      }
+    }
+    if (creep.arena === "king") {
+      for (const player of match.state.players) {
+        if (player.kingTargetId === creep.id) {
+          aggressors.push({
+            id: KING_ID,
+            dist: Math.hypot(creep.x - match.rules.field.king.x, creep.y - match.rules.field.king.y),
+          });
+        }
+      }
+    }
+
+    let nearestTowerId: number | null = null;
+    let nearestTowerDist: number | null = null;
+    let nearestTower: TowerState | undefined;
+    for (const tower of match.state.towers) {
+      if (!tower.fighting || tower.hp <= 0 || tower.arena !== creep.arena || tower.owner !== creep.lane) continue;
+      const dist = Math.hypot(creep.x - tower.x, creep.y - tower.y);
+      if (nearestTowerDist === null || dist < nearestTowerDist || (dist === nearestTowerDist && tower.id < (nearestTowerId ?? tower.id))) {
+        nearestTower = tower;
+        nearestTowerId = tower.id;
+        nearestTowerDist = dist;
+      }
+    }
+    const nearestDef = nearestTower ? towerDefinition(match, nearestTower) : undefined;
+    const targetTower =
+      creep.targetId === null || creep.targetId === KING_ID
+        ? undefined
+        : match.state.towers.find((tower) => tower.id === creep.targetId);
+    const targetDef = targetTower ? towerDefinition(match, targetTower) : undefined;
+
+    const path = bag.paths.get(creep.id);
+    const goalX = path?.x ?? null;
+    const goalY = path?.y ?? null;
+    const distToGoal = goalX === null || goalY === null ? null : Math.hypot(goalX - creep.x, goalY - creep.y);
+    const grid = creep.arena === "king" ? match.rules.kingGrid : match.rules.yards[creep.lane];
+    const radius = creep.collision * 0.6;
+    const open =
+      goalX === null || goalY === null ? null : lineOpen(grid, creep.x, creep.y, goalX, goalY, radius, true);
+    const flow = flowAt(grid, creepFlow(match, creep), creep.x, creep.y);
+
+    units.push({
+      id: creep.id,
+      kind: "creep",
+      strategy: bag.strategies.get(creep.id) ?? "none",
+      targetId: creep.targetId,
+      targetBefore: bag.targetsBefore.get(creep.id) ?? null,
+      shot: bag.shots.has(creep.id),
+      inAggro: aggressors.length > 0,
+      aggressorIds: aggressors.map((item) => item.id),
+      aggressors,
+      acquire: creep.acquire,
+      nearestTowerId,
+      nearestTowerDist,
+      canHitNearest:
+        nearestTower && nearestDef
+          ? canHit(creep.x, creep.y, creep.acquire, nearestTower.x, nearestTower.y, nearestDef.collision)
+          : null,
+      canHitTarget: targetTower && targetDef
+        ? canHit(creep.x, creep.y, creep.range, targetTower.x, targetTower.y, targetDef.collision)
+        : creep.targetId === KING_ID
+          ? canHit(
+              creep.x,
+              creep.y,
+              creep.range,
+              match.rules.field.king.x,
+              match.rules.field.king.y,
+              match.rules.king.stats.collision,
+            )
+          : null,
+      waypoint: path?.waypoint ?? creep.waypoint,
+      pathGoalX: goalX,
+      pathGoalY: goalY,
+      distToGoal,
+      nearGoal: distToGoal === null ? null : distToGoal < 96,
+      lineOpen: open,
+      flowX: flow?.x ?? null,
+      flowY: flow?.y ?? null,
+      inGate: insideRect(creep, match.rules.field.gate),
+      dxRoadCenter: creep.x - ROAD_CENTER_X,
+      dxRoadEdge: creep.x - LEFT_ROAD_RIGHT_X,
+      finite: finiteNumbers(creep.x, creep.y, creep.hp),
+    });
+  }
+
+  for (const player of match.state.players) {
+    if (!finiteNumbers(player.kingHp)) nonFinite.push(`king:${player.id}`);
+    units.push({
+      id: KING_ID,
+      kind: "king",
+      strategy: player.kingTargetId === null ? "none" : "acquire",
+      targetId: player.kingTargetId,
+      targetBefore: null,
+      shot: bag.shots.has(KING_ID),
+      inAggro: false,
+      aggressorIds: [],
+      aggressors: [],
+      acquire: match.rules.king.stats.acquire,
+      nearestTowerId: null,
+      nearestTowerDist: null,
+      canHitNearest: null,
+      canHitTarget: null,
+      finite: finiteNumbers(player.kingHp, match.rules.field.king.x, match.rules.field.king.y),
+      ...blankPathNotes(),
+      pathGoalX: match.rules.field.king.x,
+      pathGoalY: match.rules.field.king.y,
+    });
+  }
+
+  match.debug = { tick: match.state.tick, units, towerCells, nonFinite };
 }

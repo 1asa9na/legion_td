@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Legion TD — отладка</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Отладка матча</h1>
+      <p class="hint">Без Telegram. Локальная симуляция.</p>
+    </header>
+
+    <section class="controls">
+      <label>Золото <input id="gold" type="number" value="200" min="0" /></label>
+      <label>Места <select id="seats"><option value="1">1</option><option value="2">2</option></select></label>
+      <label>Подготовка, мс <input id="prepare" type="number" value="0" min="0" /></label>
+      <button id="reset" type="button">Сброс</button>
+      <button id="start" type="button">Старт волны</button>
+      <button id="tick" type="button">Тик</button>
+      <button id="tick10" type="button">+10</button>
+      <button id="play" type="button">Играть</button>
+      <label>Башня
+        <select id="tower"></select>
+      </label>
+      <span id="buildHint">Клик по зелёной клетке — постройка</span>
+    </section>
+
+    <p id="stall" class="stall hidden"></p>
+    <p id="status" class="status"></p>
+
+    <div class="layout">
+      <canvas id="map" width="440" height="720"></canvas>
+      <div class="logs">
+        <h2>Игроки</h2>
+        <table id="players"></table>
+        <h2>Юниты</h2>
+        <div class="scroll"><table id="units"></table></div>
+        <h2>Путь крипов</h2>
+        <div class="scroll"><table id="paths"></table></div>
+        <h2>Комната / матч</h2>
+        <pre id="room"></pre>
+        <h2>События тика</h2>
+        <pre id="events"></pre>
+        <h2>Тик JSON</h2>
+        <pre id="ticklog"></pre>
+      </div>
+    </div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

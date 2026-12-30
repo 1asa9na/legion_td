@@ -69,6 +69,16 @@ jobs:
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
 
+      - uses: docker/build-push-action@v6
+        if: steps.check.outputs.skip != 'true'
+        with:
+          context: .
+          file: deploy/Dockerfile.debug
+          push: true
+          tags: ${{ env.IMAGE_REPO }}/debug:${{ github.sha }}
+          cache-from: type=gha,scope=debug
+          cache-to: type=gha,mode=max,scope=debug
+
       - name: Configure SSH
         if: steps.check.outputs.skip != 'true'
         env:
@@ -96,6 +106,7 @@ jobs:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           WEBAPP_URL: ${{ secrets.WEBAPP_URL }}
+          DEBUG_WEB_HOST: ${{ secrets.DEBUG_WEB_HOST }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_TAG: ${{ github.sha }}
@@ -113,12 +124,21 @@ jobs:
             --exclude '(listfile)' \
             -e "ssh -i ~/.ssh/id_ed25519" \
             ./ "${SSH_USER}@${SSH_HOST}:legion-td/"
-          printf 'BOT_TOKEN=%s\nWEBAPP_URL=%s\nIMAGE_REPO=%s\nIMAGE_TAG=%s\n' \
-            "$BOT_TOKEN" "$WEBAPP_URL" "$IMAGE_REPO" "$IMAGE_TAG" > /tmp/legion.env
+          printf 'BOT_TOKEN=%s\nWEBAPP_URL=%s\nIMAGE_REPO=%s\nIMAGE_TAG=%s\nDEBUG_WEB_HOST=%s\n' \
+            "$BOT_TOKEN" "$WEBAPP_URL" "$IMAGE_REPO" "$IMAGE_TAG" "$DEBUG_WEB_HOST" > /tmp/legion.env
           scp -i ~/.ssh/id_ed25519 /tmp/legion.env "${SSH_USER}@${SSH_HOST}:legion-td/.env"
           printf '%s' "$GHCR_TOKEN" | ssh -i ~/.ssh/id_ed25519 "${SSH_USER}@${SSH_HOST}" \
             "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
           ssh -i ~/.ssh/id_ed25519 "${SSH_USER}@${SSH_HOST}" \
             "docker network inspect edge >/dev/null 2>&1 || docker network create edge
              if docker inspect caddy >/dev/null 2>&1; then docker network connect edge caddy >/dev/null 2>&1 || true; fi
-             cd legion-td && docker compose --env-file .env -f deploy/docker-compose.yml pull && docker compose --env-file .env -f deploy/docker-compose.yml up -d --remove-orphans"
+             cd legion-td
+             docker compose --env-file .env -f deploy/docker-compose.yml pull
+             if [ -n \"$DEBUG_WEB_HOST\" ]; then
+               docker compose --env-file .env -f deploy/docker-compose.yml --profile debug pull
+               docker compose --env-file .env -f deploy/docker-compose.yml --profile debug up -d --remove-orphans
+             else
+               docker compose --env-file .env -f deploy/docker-compose.yml --profile debug stop debug >/dev/null 2>&1 || true
+               docker compose --env-file .env -f deploy/docker-compose.yml up -d --remove-orphans
+             fi
+             DEBUG_WEB_HOST=\"$DEBUG_WEB_HOST\" sh deploy/sync-debug-caddy.sh"

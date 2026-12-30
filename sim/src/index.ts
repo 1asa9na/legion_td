@@ -33,6 +33,7 @@ export {
   AGGRO_STRATEGIES,
   DEFAULT_CALL_RADIUS,
 } from "./match.js";
+export type { MatchDebug, TowerCellDebug, UnitTickDebug } from "./debug.js";
 export type {
   ArenaId,
   Command,
