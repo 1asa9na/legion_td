@@ -667,7 +667,7 @@ function updateFighters(match: Match): void {
   const own = new Map<number, number>();
   for (const tower of awake) {
     const definition = towerDefinition(match, tower);
-    const target = definition ? nearestCreep(match, tower, definition.stats.acquire) : undefined;
+    const target = heldCreep(match, tower) ?? (definition ? nearestCreep(match, tower, definition.stats.acquire) : undefined);
     if (target) own.set(tower.id, target.id);
   }
   const joined = assistTargets(awake, own, rules.assistRadius);
@@ -680,7 +680,7 @@ function updateFighters(match: Match): void {
     const grid = tower.arena === "king" ? rules.kingGrid : rules.yards[tower.owner];
     tower.cooldownMs = Math.max(0, tower.cooldownMs - TICK_MS);
 
-    let target = nearestCreep(match, tower, stats.acquire);
+    let target = heldCreep(match, tower) ?? nearestCreep(match, tower, stats.acquire);
     if (!target) {
       // An ally nearby has a target: join it, even if it is beyond our own acquire range.
       const helped = joined.get(tower.id);
@@ -771,7 +771,7 @@ function updateCreeps(match: Match, holding: boolean): void {
   const living = creeps.filter((creep) => creep.hp > 0);
   const own = new Map<number, number>();
   for (const creep of living) {
-    const target = nearestEnemy(match, creep);
+    const target = heldEnemy(match, creep) ?? nearestEnemy(match, creep);
     if (target) own.set(creep.id, target.id);
   }
   const joined = assistTargets(living, own, rules.assistRadius);
@@ -780,7 +780,7 @@ function updateCreeps(match: Match, holding: boolean): void {
     if (creep.hp <= 0) continue;
     creep.cooldownMs = Math.max(0, creep.cooldownMs - TICK_MS);
     const yard = rules.yards[creep.lane];
-    let target = nearestEnemy(match, creep);
+    let target = heldEnemy(match, creep) ?? nearestEnemy(match, creep);
     if (!target) {
       const helped = joined.get(creep.id);
       if (helped !== undefined) target = enemyById(match, creep, helped);
@@ -867,6 +867,14 @@ interface TargetRef {
   kind: "tower" | "king";
 }
 
+/** Keep the current creep while it is alive in this arena, even outside acquire. */
+function heldCreep(match: Match, tower: TowerState): CreepState | undefined {
+  if (tower.targetId === null) return undefined;
+  const creep = match.state.creeps.find((item) => item.id === tower.targetId);
+  if (!creep || creep.hp <= 0 || creep.arena !== tower.arena) return undefined;
+  return creep;
+}
+
 function nearestCreep(match: Match, tower: TowerState, acquire: number): CreepState | undefined {
   let best: CreepState | undefined;
   let bestDistance = Number.POSITIVE_INFINITY;
@@ -886,6 +894,12 @@ function nearestCreep(match: Match, tower: TowerState, acquire: number): CreepSt
     }
   }
   return best;
+}
+
+/** Keep the current fighter or king while it is alive in this arena, even outside acquire. */
+function heldEnemy(match: Match, creep: CreepState): TargetRef | undefined {
+  if (creep.targetId === null) return undefined;
+  return enemyById(match, creep, creep.targetId);
 }
 
 /** A fighter or the king by id, if a creep in this arena may still fight it. */

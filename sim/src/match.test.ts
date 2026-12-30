@@ -246,6 +246,50 @@ test("assistRadius 0 turns group aggro off", () => {
   assert.equal(far.order, "held");
 });
 
+test("a fighter keeps its creep after the creep leaves acquire range", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const match = started({ waves: [waveOf(1)], startingGold: 100 });
+  step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
+  const tower = match.state.towers[0];
+  const creep = match.state.creeps[0];
+  assert.ok(tower && creep);
+  creep.x = tower.x;
+  creep.y = tower.y + peewee.stats.acquire - 20;
+  match.state.creeps = [creep];
+  step(match);
+  assert.equal(tower.targetId, creep.id);
+
+  creep.x = tower.x;
+  creep.y = tower.y + peewee.stats.acquire + creep.collision + 80;
+  match.state.holdMs = 0;
+  step(match);
+  assert.equal(tower.targetId, creep.id, "the fight did not drop when the creep left acquire");
+  assert.ok(tower.order === "chase" || tower.order === "attack");
+});
+
+test("a creep keeps its fighter after the fighter leaves acquire range", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const match = started({ waves: [waveOf(1)], startingGold: 100 });
+  step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
+  const tower = match.state.towers[0];
+  const creep = match.state.creeps[0];
+  assert.ok(tower && creep);
+  creep.x = tower.x;
+  creep.y = tower.y + creep.acquire - 20;
+  match.state.creeps = [creep];
+  step(match);
+  assert.equal(creep.targetId, tower.id);
+
+  tower.x = creep.x;
+  tower.y = creep.y + creep.acquire + tower.collision + 80;
+  match.state.holdMs = 0;
+  step(match);
+  assert.equal(creep.targetId, tower.id, "the creep did not drop the fighter outside acquire");
+  assert.ok(creep.order === "chase" || creep.order === "attack");
+});
+
 test("an idle creep joins a neighbour that acquired a fighter", () => {
   const peewee = mech.towers.find((tower) => tower.name === "Peewee");
   assert.ok(peewee);
@@ -726,6 +770,32 @@ test("each seat spends its own gold and blocks only its own yard", () => {
   assert.equal(match.state.gold, 100 - peewee.goldCost);
   assert.equal(match.state.towers.filter((tower) => tower.owner === 0).length, 1);
   assert.equal(match.state.towers.filter((tower) => tower.owner === 1).length, 1);
+});
+
+test("a fighter that joined the other lane keeps that creep after it leaves acquire", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  assert.ok(peewee);
+  const match = started({ seats: 2, waves: [waveOf(1)], startingGold: 1_000 });
+  step(match, [
+    { type: "build", fighterId: peewee.fighterId, ...TOWER, player: 0 },
+    { type: "build", fighterId: peewee.fighterId, col: TOWER.col + 2, row: TOWER.row, player: 1 },
+  ]);
+  const west = match.state.towers.find((tower) => tower.owner === 0);
+  const east = match.state.towers.find((tower) => tower.owner === 1);
+  const foe = match.state.creeps.find((creep) => creep.lane === 1);
+  assert.ok(west && east && foe);
+  match.state.creeps = [foe];
+  foe.x = east.x;
+  foe.y = east.y + 40;
+  step(match);
+  assert.equal(east.targetId, foe.id);
+  assert.equal(west.targetId, foe.id, "the neighbour joined the other lane's fight");
+
+  foe.x = west.x;
+  foe.y = west.y + peewee.stats.acquire + foe.collision + 80;
+  match.state.holdMs = 0;
+  step(match);
+  assert.equal(west.targetId, foe.id, "cross-lane aggro stayed after the creep left acquire");
 });
 
 test("a fighter ignores the other lane, and a leaked creep hurts only its own king", () => {
