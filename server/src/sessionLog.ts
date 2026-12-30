@@ -35,6 +35,11 @@ export interface ClientLeaveLog {
   consented: boolean;
   closeCode?: number;
   closeReason?: string;
+  errorBeforeClose?: boolean;
+  errorMessage?: string;
+  errorStack?: string;
+  socketErrorMessage?: string;
+  socketErrorStack?: string;
 }
 
 export interface RoomLog {
@@ -269,7 +274,12 @@ export function openRoomLog(roomId: string): RoomLog | null {
       };
       if (info.seat !== undefined) payload.seat = info.seat;
       if (info.closeCode !== undefined) payload.closeCode = info.closeCode;
-      if (info.closeReason) payload.closeReason = info.closeReason;
+      if (info.closeReason !== undefined) payload.closeReason = info.closeReason;
+      if (info.errorBeforeClose !== undefined) payload.errorBeforeClose = info.errorBeforeClose;
+      if (info.errorMessage !== undefined) payload.errorMessage = info.errorMessage;
+      if (info.errorStack !== undefined) payload.errorStack = info.errorStack;
+      if (info.socketErrorMessage !== undefined) payload.socketErrorMessage = info.socketErrorMessage;
+      if (info.socketErrorStack !== undefined) payload.socketErrorStack = info.socketErrorStack;
       appendEvent(dir, payload);
       save();
     },

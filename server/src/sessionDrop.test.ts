@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { Client } from "colyseus.js";
+import { matchMaker } from "colyseus";
 import { createGameServer } from "./game.js";
 
 const BOT_TOKEN = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
@@ -17,6 +18,12 @@ interface LoggedEvent {
   kind: string;
   consented?: boolean;
   closeCode?: number;
+  closeReason?: string;
+  errorBeforeClose?: boolean;
+  errorMessage?: string;
+  errorStack?: string;
+  socketErrorMessage?: string;
+  socketErrorStack?: string;
   sessionId?: string;
   seat?: number;
   phase?: string;
@@ -92,6 +99,34 @@ test("dropped websocket writes consented false and a close code", async () => {
     assert.equal(leave.consented, false);
     assert.equal(typeof leave.closeCode, "number");
     assert.notEqual(leave.closeCode, 4000);
+    assert.equal(typeof leave.closeReason, "string");
+    assert.equal(leave.errorBeforeClose, false);
+  });
+});
+
+test("dropped socket writes the close error text into the session log", async () => {
+  await withLoggedServer(async (endpoint, dir) => {
+    const host = await new Client(endpoint).create("match", { initData: freshInitData(42) });
+    const roomId = host.roomId;
+    host.send("begin");
+    await waitFor(() => readEvents(dir, roomId).some((event) => event.kind === "begin"));
+    const room = matchMaker.getLocalRoomById(roomId);
+    const serverSocket = (room.clients[0]?.ref as { _socket?: { destroy(error?: Error): void } })._socket;
+    assert.ok(serverSocket);
+    serverSocket.destroy(new Error("dropped socket"));
+    await waitFor(() => readEvents(dir, roomId).some((event) => event.kind === "client_leave"));
+    const leave = readEvents(dir, roomId).find((event) => event.kind === "client_leave");
+    assert.ok(leave);
+    assert.equal(leave.consented, false);
+    assert.equal(typeof leave.closeCode, "number");
+    assert.equal(typeof leave.closeReason, "string");
+    assert.equal(leave.errorBeforeClose, true);
+    assert.equal(leave.socketErrorMessage, "dropped socket");
+    assert.equal(typeof leave.socketErrorStack, "string");
+    assert.ok(leave.socketErrorStack?.includes("dropped socket"));
+    assert.equal(leave.sessionId, host.sessionId);
+    assert.equal(leave.seat, 0);
+    assert.equal(leave.phase, "match");
   });
 });
 

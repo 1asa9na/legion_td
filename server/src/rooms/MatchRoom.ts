@@ -35,7 +35,7 @@ export class MatchRoom extends Room {
   private starting = false;
   private log: RoomLog | null = null;
   private crashed = false;
-  private closes = new Map<string, { code?: number; reason?: string }>();
+  private closes = new Map<string, SocketCloseLog>();
 
   static override async onAuth(
     _token: string,
@@ -154,12 +154,38 @@ export class MatchRoom extends Room {
   }
 
   private watchClose(client: Client): void {
-    const ref = client.ref as { once?: (event: string, listener: (...args: unknown[]) => void) => void };
+    const ref = client.ref as WsSocketRef;
+    const close: SocketCloseLog = { errorBeforeClose: false };
+    this.closes.set(client.sessionId, close);
+    if (typeof ref.on === "function") {
+      ref.on("error", (error: unknown) => {
+        if (close.closed) return;
+        close.errorBeforeClose = true;
+        const text = errorText(error);
+        if (close.errorMessage === undefined) {
+          close.errorMessage = text.message;
+          if (text.stack !== undefined) close.errorStack = text.stack;
+        }
+      });
+    }
+    // ws does not re-emit the underlying net/tls socket "error" on the WebSocket.
+    const socket = ref._socket;
+    if (socket && typeof socket.on === "function") {
+      socket.on("error", (error: unknown) => {
+        if (close.closed) return;
+        close.errorBeforeClose = true;
+        const text = errorText(error);
+        if (close.socketErrorMessage === undefined) {
+          close.socketErrorMessage = text.message;
+          if (text.stack !== undefined) close.socketErrorStack = text.stack;
+        }
+      });
+    }
     if (typeof ref.once !== "function") return;
     ref.once("close", (...args: unknown[]) => {
-      const code = typeof args[0] === "number" ? args[0] : undefined;
-      const reason = closeReason(args[1]);
-      this.closes.set(client.sessionId, { code, reason });
+      close.closed = true;
+      close.code = typeof args[0] === "number" ? args[0] : undefined;
+      close.reason = closeReason(args[1]);
     });
   }
 
@@ -173,6 +199,11 @@ export class MatchRoom extends Room {
       consented,
       closeCode,
       closeReason: close?.reason,
+      errorBeforeClose: close?.errorBeforeClose,
+      errorMessage: close?.errorMessage,
+      errorStack: close?.errorStack,
+      socketErrorMessage: close?.socketErrorMessage,
+      socketErrorStack: close?.socketErrorStack,
     });
     this.closes.delete(client.sessionId);
   }
@@ -245,10 +276,34 @@ export class MatchRoom extends Room {
   }
 }
 
+interface SocketCloseLog {
+  closed?: boolean;
+  code?: number;
+  reason?: string;
+  errorBeforeClose: boolean;
+  errorMessage?: string;
+  errorStack?: string;
+  socketErrorMessage?: string;
+  socketErrorStack?: string;
+}
+
+interface WsSocketRef {
+  once?: (event: string, listener: (...args: unknown[]) => void) => void;
+  on?: (event: string, listener: (...args: unknown[]) => void) => void;
+  _socket?: { on?: (event: string, listener: (error: unknown) => void) => void };
+}
+
 function closeReason(value: unknown): string | undefined {
-  if (typeof value === "string" && value) return value;
-  if (Buffer.isBuffer(value) && value.length > 0) return value.toString("utf8");
+  if (typeof value === "string") return value;
+  if (Buffer.isBuffer(value)) return value.toString("utf8");
   return undefined;
+}
+
+function errorText(error: unknown): { message: string; stack?: string } {
+  if (error instanceof Error) {
+    return error.stack !== undefined ? { message: error.message, stack: error.stack } : { message: error.message };
+  }
+  return { message: String(error) };
 }
 
 function displayName(player: TelegramPlayer | undefined): string {
