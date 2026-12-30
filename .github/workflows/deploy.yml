@@ -69,6 +69,16 @@ jobs:
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
 
+      - uses: docker/build-push-action@v6
+        if: steps.check.outputs.skip != 'true'
+        with:
+          context: .
+          file: deploy/Dockerfile.debug
+          push: true
+          tags: ${{ env.IMAGE_REPO }}/debug:${{ github.sha }}
+          cache-from: type=gha,scope=debug
+          cache-to: type=gha,mode=max,scope=debug
+
       - name: Configure SSH
         if: steps.check.outputs.skip != 'true'
         env:
