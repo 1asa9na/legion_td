@@ -2,8 +2,7 @@
 # Attach that Caddy to the external network `edge` once:
 #   docker network connect edge <caddy-container>
 # and add deploy/host.caddy to its config. The web container is reachable there
-# as legion-td-web. The debug app is a separate host from secret DEBUG_WEB_HOST
-# and container alias legion-td-debug; see docs/DEBUG_WEB.md.
+# as legion-td-web.
 # Images are built in GitHub Actions. The server only pulls them.
 #   IMAGE_REPO=ghcr.io/1asa9na/legion_td IMAGE_TAG=<sha> \
 #     docker compose --env-file .env -f deploy/docker-compose.yml up -d
@@ -49,32 +48,6 @@ services:
       edge:
         aliases:
           - legion-td-web
-
-  debug:
-    profiles: ["debug"]
-    image: ${IMAGE_REPO}/debug:${IMAGE_TAG}
-    environment:
-      DEBUG_WEB_BIND: "0.0.0.0"
-      DEBUG_WEB_PORT: "8788"
-    restart: unless-stopped
-    expose:
-      - "8788"
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "fetch('http://127.0.0.1:8788/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
-        ]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-    networks:
-      default: {}
-      edge:
-        aliases:
-          - legion-td-debug
 
 networks:
   edge:

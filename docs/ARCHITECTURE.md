@@ -58,4 +58,4 @@ Pixi рисует арену из `field.ts`: клетки, стены, зону
 
 Сайт внешнего Caddy — `deploy/host.caddy`: `legion.bgylke8.online` → `legion-td-web:80`. TLS остаётся на уже запущенном Caddy, Legion свои 80 и 443 наружу не публикует.
 
-Браузерная отладка без Telegram — отдельный процесс и контейнер `debug`. Публичное имя берётся из секрета GitHub `DEBUG_WEB_HOST`. Если секрет пустой, сайт игры не меняется. Подробности: [DEBUG_WEB.md](DEBUG_WEB.md).
+Браузерная отладка без Telegram слушает только `127.0.0.1:8790`. Её открывают через SSH-туннель на localhost. Подробности: [DEBUG_WEB.md](DEBUG_WEB.md).
