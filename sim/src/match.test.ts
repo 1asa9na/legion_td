@@ -198,11 +198,11 @@ test("a fighter is held until it acquires a creep, then it walks out", () => {
   assert.ok(Math.hypot(tower.x - tower.homeX, tower.y - tower.homeY) > 0);
 });
 
-/** Two Peewee fighters, the second `gapCols` and `gapRows` cells from the first, and one creep north of the first. */
-function aggroSetup(gapCols: number, gapRows: number, assistRadius?: number) {
+/** Two Peewee fighters, the second `gapCols` and `gapRows` cells from the first, and one creep that can see the first fighter. */
+function aggroSetup(gapCols: number, gapRows: number, callRadius?: number) {
   const peewee = mech.towers.find((tower) => tower.name === "Peewee");
   assert.ok(peewee);
-  const match = started({ waves: [waveOf(1)], startingGold: 1_000, assistRadius });
+  const match = started({ waves: [waveOf(1)], startingGold: 1_000, callRadius });
   step(match, [
     { type: "build", fighterId: peewee.fighterId, ...TOWER },
     { type: "build", fighterId: peewee.fighterId, col: TOWER.col + gapCols, row: TOWER.row + gapRows },
@@ -210,27 +210,39 @@ function aggroSetup(gapCols: number, gapRows: number, assistRadius?: number) {
   const [near, far] = [...match.state.towers].sort((a, b) => a.id - b.id);
   const creep = match.state.creeps[0];
   assert.ok(near && far && creep);
-  // Inside the first fighter's acquire range, straight north of it.
+  // Inside the creep's acquire, outside the Peewee's acquire, straight north of the first fighter.
   creep.x = near.x;
-  creep.y = near.y + peewee.stats.acquire - 20;
+  creep.y = near.y + creep.acquire - 20;
   match.state.creeps = [creep];
   return { match, near, far, creep, acquire: peewee.stats.acquire };
 }
 
-test("an idle fighter joins a neighbour that acquired a target, even beyond its own acquire range", () => {
+test("a fighter retaliates when a creep targets it from outside the fighter's acquire", () => {
+  const { match, near, creep, acquire } = aggroSetup(9, 0);
+  const apart = Math.hypot(near.x - creep.x, near.y - creep.y);
+  assert.ok(apart > acquire, "setup: the fighter must not see the creep by itself");
+  assert.ok(apart <= creep.acquire + near.collision, "setup: the creep sees the fighter");
+
+  step(match);
+  assert.equal(near.targetId, creep.id, "the fighter answered the creep that targeted it");
+  assert.equal(creep.targetId, near.id);
+  assert.equal(near.active, true);
+});
+
+test("an idle fighter hears a neighbour that was targeted, even beyond its own acquire range", () => {
   const { match, near, far, creep, acquire } = aggroSetup(9, 0);
   const apart = Math.hypot(far.x - creep.x, far.y - creep.y);
   assert.ok(apart > acquire, "setup: the far fighter must not see the creep by itself");
-  assert.ok(Math.hypot(far.x - near.x, far.y - near.y) <= 600, "setup: inside the assist radius");
+  assert.ok(Math.hypot(far.x - near.x, far.y - near.y) <= 900, "setup: inside the call radius");
 
   step(match);
   assert.equal(near.targetId, creep.id);
-  assert.equal(far.targetId, creep.id, "the neighbour joined the fight");
+  assert.equal(far.targetId, creep.id, "the neighbour took the creep named by the signal");
   assert.equal(far.active, true, "and was released from its hold");
   assert.notEqual(far.order, "held");
 });
 
-test("a fighter beyond the assist radius stays held", () => {
+test("a fighter beyond the call radius stays held", () => {
   const { match, far } = aggroSetup(0, -20);
   step(match);
   assert.equal(far.targetId, null);
@@ -238,12 +250,32 @@ test("a fighter beyond the assist radius stays held", () => {
   assert.equal(far.order, "held");
 });
 
-test("assistRadius 0 turns group aggro off", () => {
+test("callRadius 0 turns the neighbour signal off", () => {
   const { match, near, far, creep } = aggroSetup(9, 0, 0);
   step(match);
   assert.equal(near.targetId, creep.id);
   assert.equal(far.targetId, null);
   assert.equal(far.order, "held");
+});
+
+test("a creep retaliates when a fighter targets it from outside the creep's acquire", () => {
+  const infantry = mech.towers.find((tower) => tower.name === "Infantry");
+  assert.ok(infantry);
+  const match = started({ waves: [waveOf(1)], startingGold: 1_000 });
+  step(match, [{ type: "build", fighterId: infantry.fighterId, ...TOWER }]);
+  const tower = match.state.towers[0];
+  const creep = match.state.creeps[0];
+  assert.ok(tower && creep);
+  creep.x = tower.x;
+  creep.y = tower.y + creep.acquire + tower.collision + 40;
+  match.state.creeps = [creep];
+  const apart = Math.hypot(tower.x - creep.x, tower.y - creep.y);
+  assert.ok(apart > creep.acquire + tower.collision, "setup: the creep must not see the fighter");
+  assert.ok(apart <= infantry.stats.acquire + creep.collision, "setup: the fighter sees the creep");
+
+  step(match);
+  assert.equal(tower.targetId, creep.id);
+  assert.equal(creep.targetId, tower.id, "the creep answered the fighter that targeted it");
 });
 
 test("a fighter keeps its creep after the creep leaves acquire range", () => {
@@ -290,29 +322,35 @@ test("a creep keeps its fighter after the fighter leaves acquire range", () => {
   assert.ok(creep.order === "chase" || creep.order === "attack");
 });
 
-test("an idle creep joins a neighbour that acquired a fighter", () => {
-  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
-  assert.ok(peewee);
-  const run = (assistRadius?: number) => {
-    const match = started({ waves: [waveOf(2)], startingGold: 1_000, assistRadius });
-    step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER }]);
+test("an idle creep hears a neighbour that a fighter targeted", () => {
+  const infantry = mech.towers.find((tower) => tower.name === "Infantry");
+  assert.ok(infantry);
+  const run = (callRadius?: number) => {
+    const match = started({ waves: [waveOf(2)], startingGold: 1_000, callRadius });
+    step(match, [{ type: "build", fighterId: infantry.fighterId, ...TOWER }]);
     const [tower] = match.state.towers;
     const [first, second] = match.state.creeps;
     assert.ok(tower && first && second);
     first.x = tower.x;
-    first.y = tower.y + first.acquire - 20;
-    // Close to the first creep, but outside its own acquire range of the fighter.
-    second.x = first.x;
-    second.y = first.y + 300;
+    first.y = tower.y + first.acquire + tower.collision + 40;
+    // Beside the first creep, outside its own acquire range of the fighter.
+    second.x = first.x + 300;
+    second.y = first.y;
+    match.state.creeps = [first, second];
+    const firstApart = Math.hypot(first.x - tower.x, first.y - tower.y);
+    assert.ok(firstApart <= infantry.stats.acquire + first.collision, "setup: the fighter sees the first creep");
+    const secondApart = Math.hypot(second.x - tower.x, second.y - tower.y);
+    assert.ok(secondApart > second.acquire + tower.collision, "setup: the second creep must not see the fighter");
     step(match);
     return { tower, first, second };
   };
   const joined = run();
   assert.equal(joined.first.targetId, joined.tower.id);
-  assert.equal(joined.second.targetId, joined.tower.id, "the trailing creep joined");
+  assert.equal(joined.second.targetId, joined.tower.id, "the neighbour took the fighter named by the signal");
   assert.equal(joined.second.order, "chase");
 
   const alone = run(0);
+  assert.equal(alone.first.targetId, alone.tower.id, "retaliation still happens with the signal off");
   assert.equal(alone.second.targetId, null);
 });
 
@@ -772,25 +810,17 @@ test("each seat spends its own gold and blocks only its own yard", () => {
   assert.equal(match.state.towers.filter((tower) => tower.owner === 1).length, 1);
 });
 
-test("a fighter that joined the other lane keeps that creep after it leaves acquire", () => {
+test("a fighter keeps a cross-lane creep it is already fighting after the creep leaves acquire", () => {
   const peewee = mech.towers.find((tower) => tower.name === "Peewee");
   assert.ok(peewee);
   const match = started({ seats: 2, waves: [waveOf(1)], startingGold: 1_000 });
-  step(match, [
-    { type: "build", fighterId: peewee.fighterId, ...TOWER, player: 0 },
-    { type: "build", fighterId: peewee.fighterId, col: TOWER.col + 2, row: TOWER.row, player: 1 },
-  ]);
-  const west = match.state.towers.find((tower) => tower.owner === 0);
-  const east = match.state.towers.find((tower) => tower.owner === 1);
+  step(match, [{ type: "build", fighterId: peewee.fighterId, ...TOWER, player: 0 }]);
+  const west = match.state.towers[0];
   const foe = match.state.creeps.find((creep) => creep.lane === 1);
-  assert.ok(west && east && foe);
+  assert.ok(west && foe);
   match.state.creeps = [foe];
-  foe.x = east.x;
-  foe.y = east.y + 40;
-  step(match);
-  assert.equal(east.targetId, foe.id);
-  assert.equal(west.targetId, foe.id, "the neighbour joined the other lane's fight");
-
+  west.targetId = foe.id;
+  west.active = true;
   foe.x = west.x;
   foe.y = west.y + peewee.stats.acquire + foe.collision + 80;
   match.state.holdMs = 0;
