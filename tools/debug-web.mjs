@@ -3,12 +3,32 @@
  * Default listen is 127.0.0.1. The container binds 0.0.0.0 so a host
  * publish of 127.0.0.1:8790 can reach it. Open through an SSH tunnel.
  *
+ * Session history is written to DEBUG_WEB_LOG_DIR. Live match rooms are
+ * read from SESSION_LOG_DIR. Observer routes are read-only.
+ *
  * Start: npm run debug:web
  */
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  appendEvent,
+  archiveLiveIfPresent,
+  emptyRecord,
+  isSessionId,
+  listMatchSessions,
+  listStoreSessions,
+  noteTick,
+  openStore,
+  readMatchSession,
+  readStoreSession,
+  refreshIdle,
+  startLiveSession,
+  unitSlice,
+  writeMeta,
+  writeRecord,
+} from "./session-record.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const uiDir = join(root, "tools", "debug-web");
@@ -27,6 +47,8 @@ const { field, mech, waves } = content;
 
 const HOST = process.env.DEBUG_WEB_BIND === "0.0.0.0" ? "0.0.0.0" : "127.0.0.1";
 const PORT = Number(process.env.DEBUG_WEB_PORT || 8790);
+const LOG_DIR = process.env.DEBUG_WEB_LOG_DIR || join(root, "debug-sessions");
+const MATCH_LOG_DIR = process.env.SESSION_LOG_DIR || join(root, "session-logs");
 const MAX_TICKS = 600;
 const STALL_TICKS = 8;
 
@@ -36,12 +58,20 @@ const MIME = {
   ".css": "text/css; charset=utf-8",
 };
 
+const store = openStore(LOG_DIR);
+archiveLiveIfPresent(store);
+let live = startLiveSession(store);
+
 let match = createMatch();
 let queued = [];
 let lastTickAt = Date.now();
 let unchangedTicks = 0;
 let lastPositions = positionKey(match.state);
 let lastError = null;
+let frozen = false;
+let pendingFault = false;
+let record = live.record;
+persistSnapshot();
 
 function snapshot() {
   return structuredClone(match.state);
@@ -182,6 +212,7 @@ function stallState(state) {
     ticksIdle: now - lastTickAt > 1500,
     exception: lastError,
     nonFinite: match.debug.nonFinite ?? [],
+    frozen,
   };
 }
 
@@ -198,34 +229,97 @@ function roomLog(state) {
     nonFinite: match.debug.nonFinite ?? [],
     towerCells: match.debug.towerCells ?? [],
     unchangedTicks,
+    sessionId: live.sessionId,
   };
 }
 
 function payload(reports) {
   const state = snapshot();
+  refreshIdle(record);
   return {
     reports: reports ?? [],
     state,
     debug: debugSnapshot(),
     stall: stallState(state),
     room: roomLog(state),
+    record: structuredClone(record),
+    sessionId: live.sessionId,
+  };
+}
+
+function persistSnapshot() {
+  record.state = snapshot();
+  record.units = unitSlice(match.state);
+  record.tick = match.state.tick;
+  record.phase = match.state.phase;
+  record.waveLevel = match.state.waveLevel;
+  record.holdMs = match.state.holdMs;
+  record.outcome = match.state.outcome;
+  record.lastTickAt = lastTickAt;
+  record.exception = lastError;
+  record.live = true;
+  writeRecord(live.dir, record);
+  writeMeta(live.dir, {
+    tick: match.state.tick,
+    phase: match.state.phase,
+    waveLevel: match.state.waveLevel,
+  });
+}
+
+function errorInfo(error) {
+  return {
+    message: error instanceof Error ? error.message : String(error),
+    stack: error instanceof Error ? error.stack ?? "" : "",
   };
 }
 
 function runTicks(n) {
+  if (frozen) return payload([]);
   let reports = [];
-  lastError = null;
   for (let index = 0; index < n; index += 1) {
     const before = match.state.tick;
     const commands = index === 0 ? queued.splice(0) : [];
+    appendEvent(live.dir, { kind: "tick_start", tick: before, commands });
+    noteTick(record, {
+      state: match.state,
+      unfinishedTick: true,
+      lastTickAt,
+      expectTicks: false,
+    });
+    writeRecord(live.dir, record);
     try {
+      if (pendingFault) {
+        pendingFault = false;
+        throw new Error("debug fault: recorded exception");
+      }
       const tickReports = step(match, commands);
       if (index === 0) reports = tickReports;
+      appendEvent(live.dir, {
+        kind: "tick",
+        tick: match.state.tick,
+        phase: match.state.phase,
+        waveLevel: match.state.waveLevel,
+        holdMs: match.state.holdMs,
+        outcome: match.state.outcome,
+        commands,
+        reports: tickReports,
+        units: unitSlice(match.state),
+        events: match.state.events,
+      });
     } catch (error) {
-      lastError = {
-        message: error instanceof Error ? error.message : String(error),
-        stack: error instanceof Error ? error.stack ?? "" : "",
-      };
+      lastError = errorInfo(error);
+      frozen = true;
+      record.exception = lastError;
+      record.unfinishedTick = false;
+      record.ticksStopped = true;
+      appendEvent(live.dir, {
+        kind: "exception",
+        message: lastError.message,
+        stack: lastError.stack,
+        tick: match.state.tick,
+        units: unitSlice(match.state),
+      });
+      persistSnapshot();
       break;
     }
     lastTickAt = Date.now();
@@ -233,8 +327,45 @@ function runTicks(n) {
     if (match.state.tick !== before && key === lastPositions) unchangedTicks += 1;
     else unchangedTicks = 0;
     lastPositions = key;
+    noteTick(record, {
+      state: snapshot(),
+      commands,
+      reports,
+      exception: lastError,
+      unfinishedTick: false,
+      lastTickAt,
+      expectTicks: false,
+    });
+    persistSnapshot();
   }
   return payload(reports);
+}
+
+function beginNewLiveMatch(options) {
+  appendEvent(live.dir, { kind: "session_end", reason: "reset" });
+  writeMeta(live.dir, { live: false, endedAt: new Date().toISOString() });
+  record.live = false;
+  writeRecord(live.dir, record);
+  archiveLiveIfPresent(store);
+  live = startLiveSession(store);
+  match = createMatch(options);
+  queued = [];
+  lastTickAt = Date.now();
+  unchangedTicks = 0;
+  lastPositions = positionKey(match.state);
+  lastError = null;
+  frozen = false;
+  pendingFault = false;
+  record = live.record ?? emptyRecord(live.meta);
+  persistSnapshot();
+}
+
+function listAllSessions() {
+  return [...listStoreSessions(store, "debug"), ...listMatchSessions(MATCH_LOG_DIR)];
+}
+
+function readAnySession(id) {
+  return readStoreSession(store, id) ?? readMatchSession(MATCH_LOG_DIR, id);
 }
 
 function roots() {
@@ -281,6 +412,27 @@ function fieldPayload() {
   };
 }
 
+function markProcessEnd() {
+  try {
+    appendEvent(live.dir, { kind: "session_end", reason: "process_stop" });
+    record.processEnded = true;
+    record.live = false;
+    writeRecord(live.dir, record);
+    writeMeta(live.dir, { live: false, endedAt: new Date().toISOString() });
+  } catch {
+    // Best-effort flush on shutdown.
+  }
+}
+
+process.on("SIGINT", () => {
+  markProcessEnd();
+  process.exit(0);
+});
+process.on("SIGTERM", () => {
+  markProcessEnd();
+  process.exit(0);
+});
+
 const server = createServer(async (req, res) => {
   const method = req.method ?? "GET";
   const url = new URL(req.url ?? "/", `http://${HOST}:${PORT}`);
@@ -311,7 +463,44 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (method === "GET" && path === "/record") {
+      refreshIdle(record);
+      sendJson(res, 200, { sessionId: live.sessionId, record, logDir: LOG_DIR });
+      return;
+    }
+
+    if (method === "GET" && path === "/sessions") {
+      sendJson(res, 200, { sessions: listAllSessions(), debugLogDir: LOG_DIR, matchLogDir: MATCH_LOG_DIR });
+      return;
+    }
+
+    const sessionMatch = path.match(/^\/sessions\/([^/]+)$/);
+    if (method === "GET" && sessionMatch) {
+      const id = decodeURIComponent(sessionMatch[1]);
+      if (!isSessionId(id)) {
+        sendJson(res, 400, { ok: false, reason: "invalid" });
+        return;
+      }
+      const session = readAnySession(id);
+      if (!session) {
+        sendJson(res, 404, { ok: false, reason: "not_found" });
+        return;
+      }
+      if (session.record) refreshIdle(session.record);
+      sendJson(res, 200, {
+        observer: true,
+        meta: session.meta,
+        record: session.record,
+        events: session.events,
+      });
+      return;
+    }
+
     if (method === "POST" && path === "/command") {
+      if (frozen) {
+        sendJson(res, 409, { ok: false, reason: "stopped" });
+        return;
+      }
       const body = await readBody(req);
       const parsed = readCommand(body);
       if (!parsed.ok) {
@@ -319,6 +508,7 @@ const server = createServer(async (req, res) => {
         return;
       }
       queued.push(parsed.command);
+      appendEvent(live.dir, { kind: "command", command: parsed.command });
       sendJson(res, 200, { queued: true });
       return;
     }
@@ -339,13 +529,20 @@ const server = createServer(async (req, res) => {
 
     if (method === "POST" && path === "/reset") {
       const body = await readBody(req);
-      match = createMatch(resetOptions(body));
-      queued = [];
-      lastTickAt = Date.now();
-      unchangedTicks = 0;
-      lastPositions = positionKey(match.state);
-      lastError = null;
+      beginNewLiveMatch(resetOptions(body));
       sendJson(res, 200, payload());
+      return;
+    }
+
+    if (method === "POST" && path === "/fault") {
+      const body = await readBody(req);
+      if (!body || typeof body !== "object" || body.kind !== "exception") {
+        sendJson(res, 400, { ok: false, reason: "invalid" });
+        return;
+      }
+      pendingFault = true;
+      appendEvent(live.dir, { kind: "fault_armed", fault: "exception" });
+      sendJson(res, 200, { ok: true, armed: "exception" });
       return;
     }
 
@@ -358,5 +555,8 @@ const server = createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`debug-web http://${HOST}:${PORT}`);
-  console.log("UI /  GET /health /state /field  POST /command /tick /reset");
+  console.log("UI /  GET /health /state /field /record /sessions /sessions/:id");
+  console.log("POST /command /tick /reset /fault");
+  console.log(`debug log ${LOG_DIR}`);
+  console.log(`match log ${MATCH_LOG_DIR}`);
 });

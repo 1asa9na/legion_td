@@ -3,6 +3,8 @@ dist/
 *.tsbuildinfo
 .env
 *.log
+debug-sessions/
+session-logs/
 __pycache__/
 *.pyc
 

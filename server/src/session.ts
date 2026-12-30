@@ -21,6 +21,10 @@ export class MatchSession {
     this.queued.push(command);
   }
 
+  pendingCommands(): readonly Command[] {
+    return this.queued;
+  }
+
   tick(): CommandReport[] {
     const commands = this.queued;
     this.queued = [];

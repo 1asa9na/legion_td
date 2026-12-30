@@ -19,6 +19,8 @@ ENV NODE_ENV=production
 # Host publish stays loopback-only in compose. This is not a public hostname.
 ENV DEBUG_WEB_BIND=0.0.0.0
 ENV DEBUG_WEB_PORT=8790
+ENV DEBUG_WEB_LOG_DIR=/data/debug-sessions
+ENV SESSION_LOG_DIR=/data/session-logs
 COPY package.json package-lock.json ./
 COPY sim/package.json sim/package.json
 COPY server/package.json server/package.json
@@ -28,6 +30,8 @@ RUN npm ci -w @legion/sim --include-workspace-root --omit=dev
 COPY --from=build /app/content/dist content/dist
 COPY --from=build /app/sim/dist sim/dist
 COPY tools/debug-web.mjs tools/debug-web.mjs
+COPY tools/session-record.mjs tools/session-record.mjs
 COPY tools/debug-web tools/debug-web
+RUN mkdir -p /data/debug-sessions /data/session-logs
 EXPOSE 8790
 CMD ["node", "tools/debug-web.mjs"]
