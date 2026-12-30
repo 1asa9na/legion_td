@@ -1,6 +1,7 @@
 /**
  * Browser debug app over @legion/sim. No Telegram, no Colyseus, no bot.
- * Listens on 127.0.0.1 only. Open through an SSH tunnel to localhost.
+ * Default listen is 127.0.0.1. The container binds 0.0.0.0 so a host
+ * publish of 127.0.0.1:8790 can reach it. Open through an SSH tunnel.
  *
  * Start: npm run debug:web
  */
@@ -24,7 +25,7 @@ const content = existsSync(contentDist)
 const { createMatch, step, TICK_MS } = sim;
 const { field, mech, waves } = content;
 
-const HOST = "127.0.0.1";
+const HOST = process.env.DEBUG_WEB_BIND === "0.0.0.0" ? "0.0.0.0" : "127.0.0.1";
 const PORT = Number(process.env.DEBUG_WEB_PORT || 8790);
 const MAX_TICKS = 600;
 const STALL_TICKS = 8;

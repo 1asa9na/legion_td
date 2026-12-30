@@ -54,8 +54,8 @@ Pixi рисует арену из `field.ts`: клетки, стены, зону
 
 ## Деплой
 
-Пуш в `master` запускает GitHub Actions. Образы `server` и `web` собираются на раннере и пушатся в `ghcr.io/1asa9na/legion_td`. Сервер логинится в GHCR, скачивает образы и поднимает `docker compose` из `deploy/`. На сервере `npm ci` не выполняется.
+Пуш в `master` запускает GitHub Actions. Образы `server`, `web` и `debug` собираются на раннере и пушатся в `ghcr.io/1asa9na/legion_td` с тегом SHA. Сервер логинится в GHCR, скачивает образы и поднимает `docker compose` из `deploy/`. На сервере нет отдельного git checkout и `npm ci` не выполняется.
 
-Сайт внешнего Caddy — `deploy/host.caddy`: `legion.bgylke8.online` → `legion-td-web:80`. TLS остаётся на уже запущенном Caddy, Legion свои 80 и 443 наружу не публикует.
+Сайт внешнего Caddy — `deploy/host.caddy`: `legion.bgylke8.online` → `legion-td-web:80`. TLS остаётся на уже запущенном Caddy, Legion свои 80 и 443 наружу не публикует. У debug-приложения маршрута Caddy нет.
 
-Браузерная отладка без Telegram слушает только `127.0.0.1:8790`. Её открывают через SSH-туннель на localhost. Подробности: [DEBUG_WEB.md](DEBUG_WEB.md).
+Браузерная отладка без Telegram поднимается тем же compose. Порт опубликован только на localhost сервера (`127.0.0.1:8790`). Публичного DNS нет. Открывают через SSH-туннель на localhost. Подробности: [DEBUG_WEB.md](DEBUG_WEB.md).
