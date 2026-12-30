@@ -9,6 +9,10 @@
  *    within the call radius that still have no target. One hop per tick: a unit
  *    that received a signal does not pass it on until the next tick.
  *
+ * A creep that an enemy currently holds as a target skips hold: it takes the
+ * nearest tower on its lane with no acquire radius. The sim does not store a
+ * hit apart from that targeting flag.
+ *
  * Acquire stays limited to the unit's own lane. Hold, retaliation, and the signal
  * keep a target the unit already has a reason to fight.
  */

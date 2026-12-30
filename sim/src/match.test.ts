@@ -278,6 +278,53 @@ test("a creep retaliates when a fighter targets it from outside the creep's acqu
   assert.equal(creep.targetId, tower.id, "the creep answered the fighter that targeted it");
 });
 
+test("an attacked creep switches to the nearest tower even outside acquire", () => {
+  const peewee = mech.towers.find((tower) => tower.name === "Peewee");
+  const infantry = mech.towers.find((tower) => tower.name === "Infantry");
+  assert.ok(peewee && infantry);
+  const match = started({ waves: [waveOf(1)], startingGold: 1_000 });
+  step(match, [
+    { type: "build", fighterId: peewee.fighterId, ...TOWER },
+    { type: "build", fighterId: peewee.fighterId, col: TOWER.col + 8, row: TOWER.row },
+    { type: "build", fighterId: infantry.fighterId, col: TOWER.col, row: TOWER.row + 10 },
+  ]);
+  const [held, nearer, attacker] = [...match.state.towers].sort((a, b) => a.id - b.id);
+  const creep = match.state.creeps[0];
+  assert.ok(held && nearer && attacker && creep);
+  match.state.creeps = [creep];
+  match.state.holdMs = 0;
+  creep.x = held.x;
+  creep.y = held.y + 80;
+  nearer.x = creep.x + 2_000;
+  nearer.y = creep.y;
+  attacker.x = creep.x + 2_400;
+  attacker.y = creep.y;
+  step(match);
+  assert.equal(creep.targetId, held.id, "setup: the creep acquired the first fighter");
+
+  // The nearer fighter is the closest tower, still outside the creep's acquire.
+  // The infantry sees the creep and is farther than both other towers.
+  creep.x = nearer.x;
+  creep.y = nearer.y + creep.acquire + nearer.collision + 40;
+  held.x = creep.x;
+  held.y = creep.y + creep.acquire + held.collision + 200;
+  attacker.x = creep.x;
+  attacker.y = creep.y + infantry.stats.acquire - 20;
+  const nearerApart = Math.hypot(nearer.x - creep.x, nearer.y - creep.y);
+  const heldApart = Math.hypot(held.x - creep.x, held.y - creep.y);
+  const attackerApart = Math.hypot(attacker.x - creep.x, attacker.y - creep.y);
+  assert.ok(nearerApart > creep.acquire + nearer.collision, "setup: nearer tower is outside acquire");
+  assert.ok(attackerApart > nearerApart, "setup: the attacker is farther than the nearest tower");
+  assert.ok(heldApart > attackerApart, "setup: the held fighter is farther than the attacker");
+  assert.ok(
+    attackerApart <= infantry.stats.acquire + creep.collision,
+    "setup: the infantry sees the creep",
+  );
+  step(match);
+  assert.equal(attacker.targetId, creep.id, "setup: the infantry targeted the creep");
+  assert.equal(creep.targetId, nearer.id, "the attacked creep took the nearest tower");
+});
+
 test("a fighter keeps its creep after the creep leaves acquire range", () => {
   const peewee = mech.towers.find((tower) => tower.name === "Peewee");
   assert.ok(peewee);
@@ -412,7 +459,7 @@ test("a creep walks the corridor to the king's platform and stops paying bounty"
   // Just past the mid band, at the top of the corridor.
   walker.x = -3_520;
   walker.y = 2_816;
-  walker.waypoint = 1;
+  walker.waypoint = field.yardPath.length - 1;
   let lowest = walker.y;
   for (let i = 0; i < 2_000 && walker.arena === "yard"; i += 1) {
     step(match);
@@ -446,6 +493,31 @@ test("a lone creep walks from the spawn to the king with no towers", () => {
   assert.ok(ticks > 200, "the corridor takes real time to walk");
 });
 
+test("a creep stays on the road and does not hug the wall after leaving spawn", () => {
+  const match = started({ waves: [waveOf(1)], startingGold: 0 });
+  step(match);
+  const creep = match.state.creeps[0];
+  assert.ok(creep);
+  const roadX = field.spawn.x;
+  const roadY = field.yardPath[0]?.y ?? field.spawn.y;
+  let maxSpawnDx = 0;
+  let maxRoadDy = 0;
+  let ticks = 0;
+  while (creep.arena === "yard" && ticks < 4_000) {
+    step(match);
+    ticks += 1;
+    if (creep.arena !== "yard") break;
+    if (creep.waypoint === 0) {
+      maxSpawnDx = Math.max(maxSpawnDx, Math.abs(creep.x - roadX));
+    } else if (creep.x < field.gate.minX) {
+      maxRoadDy = Math.max(maxRoadDy, Math.abs(creep.y - roadY));
+    }
+  }
+  assert.equal(creep.arena, "king");
+  assert.ok(maxSpawnDx < 80, `spawn road drifted by ${maxSpawnDx}`);
+  assert.ok(maxRoadDy < 160, `after the mid band the creep left the road by ${maxRoadDy}`);
+});
+
 test("fighters warp to the king once the wave is down the corridor", () => {
   const peewee = mech.towers.find((tower) => tower.name === "Peewee");
   assert.ok(peewee);
@@ -457,7 +529,7 @@ test("fighters warp to the king once the wave is down the corridor", () => {
   match.state.creeps = [walker];
   walker.x = -3_520;
   walker.y = 500;
-  walker.waypoint = 1;
+  walker.waypoint = field.yardPath.length - 1;
   match.state.tick = 6;
   step(match);
   assert.equal(tower.arena, "king");

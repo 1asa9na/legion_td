@@ -252,6 +252,7 @@ interface YardFlows {
   spawn: FlowField;
   mid: FlowField;
   gate: FlowField;
+  corridor: FlowField;
 }
 
 interface MatchRules {
@@ -393,7 +394,7 @@ function syncPrimary(state: MatchState): void {
 
 function emptyYardFlows(grid: Grid): YardFlows {
   const empty = buildFlowField(grid, []);
-  return { spawn: empty, mid: empty, gate: empty };
+  return { spawn: empty, mid: empty, gate: empty, corridor: empty };
 }
 
 function goalsFor(grid: Grid, points: readonly Point[]): Cell[] {
@@ -435,7 +436,10 @@ function kingPoint(fieldData: FieldData): Point {
 function refreshFlows(match: Match): void {
   const { rules, state } = match;
   const fieldData = rules.field;
-  const gatePoint = fieldData.yardPath[fieldData.yardPath.length - 1] ?? fieldData.spawn;
+  const path = fieldData.yardPath;
+  const midPoint = path[0] ?? fieldData.spawn;
+  const gatePoint = path[1] ?? path[path.length - 1] ?? fieldData.spawn;
+  const corridorPoint = path[path.length - 1] ?? fieldData.spawn;
   for (let seat = 0; seat < rules.yards.length; seat += 1) {
     const yard = rules.yards[seat];
     clearBlocked(yard);
@@ -445,8 +449,9 @@ function refreshFlows(match: Match): void {
     }
     rules.yardFlows[seat] = {
       spawn: buildFlowField(yard, goalsFor(yard, [fieldData.spawn])),
-      mid: buildFlowField(yard, goalsFor(yard, [fieldData.yardPath[0] ?? fieldData.spawn])),
+      mid: buildFlowField(yard, goalsFor(yard, [midPoint])),
       gate: buildFlowField(yard, goalsFor(yard, [gatePoint])),
+      corridor: buildFlowField(yard, goalsFor(yard, [corridorPoint])),
     };
   }
   rules.kingFlow = buildFlowField(rules.kingGrid, goalsFor(rules.kingGrid, [kingPoint(fieldData)]));
@@ -635,15 +640,15 @@ function resolveAggression(match: Match): void {
     tower.targetId = held?.id ?? acquired?.id ?? null;
   }
   for (const creep of creeps) {
+    // "Attacked" here means an enemy currently holds this creep as its target.
+    // Shots apply damage on the same tick, but the creep keeps no separate hit flag.
+    if (creepIsAggroed(match, creep)) {
+      creep.targetId = nearestEnemy(match, creep, false)?.id ?? null;
+      continue;
+    }
     const held = heldEnemy(match, creep);
-    const acquired = held ? undefined : nearestEnemy(match, creep);
+    const acquired = held ? undefined : nearestEnemy(match, creep, true);
     creep.targetId = held?.id ?? acquired?.id ?? null;
-  }
-
-  for (const creep of creeps) {
-    if (creep.targetId !== null) continue;
-    const attacker = creepAggressor(match, creep);
-    if (attacker) creep.targetId = attacker.id;
   }
   for (const tower of fighters) {
     if (tower.targetId !== null) continue;
@@ -777,7 +782,9 @@ function towerFlow(match: Match, tower: TowerState): FlowField {
 function creepFlow(match: Match, creep: CreepState): FlowField {
   if (creep.arena === "king") return match.rules.kingFlow;
   const flows = match.rules.yardFlows[creep.lane];
-  return creep.waypoint === 0 ? flows.mid : flows.gate;
+  if (creep.waypoint <= 0) return flows.mid;
+  const last = match.rules.field.yardPath.length - 1;
+  return creep.waypoint >= last ? flows.corridor : flows.gate;
 }
 
 function updateCreeps(match: Match, holding: boolean): void {
@@ -887,39 +894,6 @@ function fighterIsAggroed(match: Match, tower: TowerState): boolean {
   );
 }
 
-/** Nearest fighter or king that is targeting this creep. Ties go to the lower id. */
-function creepAggressor(match: Match, creep: CreepState): TargetRef | undefined {
-  let best: TargetRef | undefined;
-  let bestDistance = Number.POSITIVE_INFINITY;
-  for (const tower of match.state.towers) {
-    if (!tower.fighting || tower.hp <= 0 || tower.arena !== creep.arena || tower.targetId !== creep.id) continue;
-    const definition = towerDefinition(match, tower);
-    if (!definition) continue;
-    const dx = creep.x - tower.x;
-    const dy = creep.y - tower.y;
-    const distance = dx * dx + dy * dy;
-    if (
-      best === undefined ||
-      distance < bestDistance ||
-      (distance === bestDistance && tower.id < best.id)
-    ) {
-      best = { id: tower.id, x: tower.x, y: tower.y, collision: definition.collision, kind: "tower" };
-      bestDistance = distance;
-    }
-  }
-  const king = match.rules.field.king;
-  const kingStats = match.rules.king.stats;
-  if (creep.arena === "king" && match.state.players.some((player) => player.kingTargetId === creep.id)) {
-    const dx = creep.x - king.x;
-    const dy = creep.y - king.y;
-    const distance = dx * dx + dy * dy;
-    if (best === undefined || distance < bestDistance) {
-      best = { id: KING_ID, x: king.x, y: king.y, collision: kingStats.collision, kind: "king" };
-    }
-  }
-  return best;
-}
-
 /** Nearest creep that is targeting this fighter. Ties go to the lower id. */
 function fighterAggressor(match: Match, tower: TowerState): CreepState | undefined {
   let best: CreepState | undefined;
@@ -990,7 +964,7 @@ function enemyById(match: Match, creep: CreepState, id: number): TargetRef | und
   return { id: tower.id, x: tower.x, y: tower.y, collision: definition.collision, kind: "tower" };
 }
 
-function nearestEnemy(match: Match, creep: CreepState): TargetRef | undefined {
+function nearestEnemy(match: Match, creep: CreepState, limitAcquire: boolean): TargetRef | undefined {
   let best: TargetRef | undefined;
   let bestDistance = Number.POSITIVE_INFINITY;
   for (const tower of match.state.towers) {
@@ -999,7 +973,12 @@ function nearestEnemy(match: Match, creep: CreepState): TargetRef | undefined {
     }
     const definition = towerDefinition(match, tower);
     if (!definition) continue;
-    if (!canHit(creep.x, creep.y, creep.acquire, tower.x, tower.y, definition.collision)) continue;
+    if (
+      limitAcquire &&
+      !canHit(creep.x, creep.y, creep.acquire, tower.x, tower.y, definition.collision)
+    ) {
+      continue;
+    }
     const dx = creep.x - tower.x;
     const dy = creep.y - tower.y;
     const distance = dx * dx + dy * dy;
@@ -1016,7 +995,7 @@ function nearestEnemy(match: Match, creep: CreepState): TargetRef | undefined {
   const kingStats = match.rules.king.stats;
   if (
     creep.arena === "king" &&
-    canHit(creep.x, creep.y, creep.acquire, king.x, king.y, kingStats.collision)
+    (!limitAcquire || canHit(creep.x, creep.y, creep.acquire, king.x, king.y, kingStats.collision))
   ) {
     const dx = creep.x - king.x;
     const dy = creep.y - king.y;
