@@ -16,7 +16,7 @@ export interface UnitTickDebug {
   id: number;
   kind: DebugUnitKind;
   /** Strategy that set the target this tick. `none` if the unit has no target. */
-  strategy: AggroStrategy | "none";
+  strategy: AggroStrategy | "nearest" | "none";
   targetId: number | null;
   targetBefore: number | null;
   shot: boolean;
@@ -58,7 +58,7 @@ export interface MatchDebug {
 }
 
 interface TickBag {
-  strategies: Map<number, AggroStrategy>;
+  strategies: Map<number, AggroStrategy | "nearest">;
   shots: Set<number>;
   paths: Map<number, { waypoint: number; x: number; y: number }>;
   targetsBefore: Map<number, number | null>;
@@ -83,7 +83,7 @@ export function noteTargetBefore(match: object, id: number, targetId: number | n
   bags.get(match)?.targetsBefore.set(id, targetId);
 }
 
-export function tickStrategies(match: object): Map<number, AggroStrategy> {
+export function tickStrategies(match: object): Map<number, AggroStrategy | "nearest"> {
   const bag = bags.get(match);
   if (!bag) {
     beginTickDebug(match);
