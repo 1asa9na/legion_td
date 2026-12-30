@@ -4,20 +4,23 @@ export interface ShellStatus {
   insideTelegram: boolean;
   userLabel: string | null;
   initData: string | null;
+  startParam: string | null;
 }
+
+const EMPTY: ShellStatus = { insideTelegram: false, userLabel: null, initData: null, startParam: null };
 
 export async function bootTelegram(): Promise<ShellStatus> {
   try {
     init();
   } catch {
-    return { insideTelegram: false, userLabel: null, initData: null };
+    return EMPTY;
   }
 
   // init() only opens the bridge. The signed payload stays empty until restore().
   try {
     initData.restore();
   } catch {
-    return { insideTelegram: true, userLabel: null, initData: null };
+    return { insideTelegram: true, userLabel: null, initData: null, startParam: null };
   }
 
   if (miniApp.mountSync.isAvailable()) {
@@ -36,5 +39,6 @@ export async function bootTelegram(): Promise<ShellStatus> {
 
   const user = initData.user();
   const userLabel = user?.username ? `@${user.username}` : (user?.first_name ?? null);
-  return { insideTelegram: true, userLabel, initData: initData.raw() ?? null };
+  const start = initData.startParam()?.trim() || null;
+  return { insideTelegram: true, userLabel, initData: initData.raw() ?? null, startParam: start };
 }

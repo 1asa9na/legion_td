@@ -83,6 +83,67 @@ button:disabled {
   font-size: 13px;
 }
 
+.entry input {
+  width: 100%;
+  margin: 12px 0 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink);
+  font: inherit;
+  user-select: text;
+}
+
+.entry button {
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 11px;
+  border-radius: 12px;
+  font-weight: 700;
+}
+
+.entry button.primary {
+  color: #101708;
+  background: linear-gradient(180deg, #8bda7a, #5cae50);
+}
+
+.entry button.secondary {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+}
+
+.entry .entry-error {
+  margin-top: 12px;
+  color: #ffb4a8;
+}
+
+.entry .lobby-code {
+  margin: 8px 0;
+  color: var(--ink);
+  font-size: 22px;
+  letter-spacing: 0.08em;
+  user-select: text;
+}
+
+.entry .lobby-invite {
+  margin-top: 12px;
+  word-break: break-all;
+  user-select: text;
+}
+
+.entry .lobby-players {
+  margin: 16px 0 8px;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.entry .lobby-players li {
+  margin: 0 0 6px;
+}
+
 .stage {
   position: absolute;
   inset: 0;
